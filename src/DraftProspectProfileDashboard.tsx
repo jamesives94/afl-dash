@@ -1,6 +1,7 @@
 import LastUpdatedFooter from "./LastUpdatedFooter";
 import { recordUploadDate } from "./lib/uploadDates";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { dataApiUrl } from "./lib/dataRelease";
 import {
   CartesianGrid,
   Line,
@@ -232,7 +233,7 @@ async function fetchJsonFile(file: string, required = true, playerId?: string) {
 
   const headers: Record<string, string> = {};
   if (DATA_API_KEY) headers["x-data-key"] = DATA_API_KEY;
-  const response = await fetch(`/api/data?file=${encodeURIComponent(file)}${playerId ? `&playerId=${encodeURIComponent(playerId)}` : ""}`, { headers, cache: "no-store" });
+  const response = await fetch(await dataApiUrl(file, headers, playerId ? { playerId } : {}), { headers, cache: "no-store" });
   if (!response.ok) {
     if (!required && (response.status === 400 || response.status === 404)) return null;
     const text = await response.text().catch(() => "");

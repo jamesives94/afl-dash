@@ -1,6 +1,7 @@
 import LastUpdatedFooter from "./LastUpdatedFooter";
 import { recordUploadDate } from "./lib/uploadDates";
 // src/App.tsx
+import { dataApiUrl } from "./lib/dataRelease";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import LeagueTrendsDashboard from "./LeagueTrendsDashboard";
 import DraftProspectProfileDashboard from "./DraftProspectProfileDashboard";
@@ -1012,9 +1013,9 @@ async function fetchDashboardPayload(file: string): Promise<DashboardPayload | n
   try {
     if (USE_LOCAL_DATA) return null;
 
-    const url = `/api/data?file=${encodeURIComponent(file)}`;
     const headers: Record<string, string> = {};
     if (DATA_API_KEY) headers["x-data-key"] = DATA_API_KEY;
+    const url = await dataApiUrl(file, headers);
 
     const res = await fetch(url, { headers });
     if (!res.ok) return null;
@@ -1148,10 +1149,9 @@ async function fetchApiRows(file: string): Promise<{ rows: Record<string, any>[]
     return { rows, lastUpdatedLabel, lastUpdatedValue };
   }
 
-  const url = `/api/data?file=${encodeURIComponent(file)}`;
-
   const headers: Record<string, string> = {};
   if (DATA_API_KEY) headers["x-data-key"] = DATA_API_KEY;
+  const url = await dataApiUrl(file, headers);
 
   const res = await fetch(url, { headers });
 

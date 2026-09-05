@@ -1,5 +1,6 @@
 const { BlobServiceClient } = require("@azure/storage-blob");
 const Papa = require("papaparse");
+const { releaseRequest } = require("./releases");
 
 const CURRENT_SEASON = 2026;
 const RECENT_SEASON_WINDOW = 3;
@@ -77,7 +78,7 @@ module.exports = async function (context, req) {
     }
 
     const file = (req.query.file || "").trim();
-    if (!ALLOWED_FILES.has(file)) {
+    if (!ALLOWED_FILES.has(file) && file !== "__release__") {
       context.res = { status: 400, body: "Invalid file" };
       return;
     }
@@ -98,8 +99,13 @@ module.exports = async function (context, req) {
 
     const blobServiceClient = BlobServiceClient.fromConnectionString(conn);
     const containerClient = blobServiceClient.getContainerClient(containerName);
+    const release = await releaseRequest(containerClient, req.query, process.env.DATA_RELEASES_ENABLED === "true");
+    if (release.response) {
+      context.res = { ...release.response, headers: { "content-type": "application/json", "cache-control": "no-store" } };
+      return;
+    }
     const league = String(req.query.league || "").trim().toLowerCase();
-    const resolvedBlob = await resolveBlobClient(containerClient, file, league);
+    const resolvedBlob = await resolveBlobClient(containerClient, file, league, release.prefix);
     const blobClient = resolvedBlob.blobClient;
     const blobName = resolvedBlob.blobName;
     const props = resolvedBlob.props;
@@ -124,7 +130,7 @@ module.exports = async function (context, req) {
     let body;
 
     if (file.endsWith(".json")) {
-      body = filterJsonPayload(blobName, rawText, { league });
+      body = filterJsonPayload(blobName.split("/").pop(), rawText, { league });
       if (playerId) {
         if (!sourceCached) setMemoryCache(sourceCacheKey, body);
         const payload = typeof body === "string" ? JSON.parse(body) : body;
@@ -155,9 +161,9 @@ module.exports = async function (context, req) {
   }
 };
 
-async function resolveBlobClient(containerClient, file, league) {
+async function resolveBlobClient(containerClient, file, league, prefix = "") {
   if (file === "league_trends.json" && (league === "afl" || league === "aflw")) {
-    const splitName = `league_trends_${league}.json`;
+    const splitName = `${prefix}league_trends_${league}.json`;
     const splitClient = containerClient.getBlobClient(splitName);
     try {
       const splitProps = await splitClient.getProperties();
@@ -167,9 +173,9 @@ async function resolveBlobClient(containerClient, file, league) {
     }
   }
 
-  const blobClient = containerClient.getBlobClient(file);
+  const blobClient = containerClient.getBlobClient(`${prefix}${file}`);
   const props = await blobClient.getProperties();
-  return { blobClient, blobName: file, props };
+  return { blobClient, blobName: `${prefix}${file}`, props };
 }
 
 function buildJsonResponse(body, props, cacheStatus, sourceFile) {
@@ -184,7 +190,8 @@ function buildJsonResponse(body, props, cacheStatus, sourceFile) {
       "last-modified": lastModified || "",
       "x-file-last-modified": lastModified || "",
       "x-data-cache": cacheStatus,
-      "x-data-source-file": sourceFile
+      "x-data-source-file": sourceFile,
+      "x-data-release": sourceFile.startsWith("releases/") ? sourceFile.split("/")[1] : "legacy"
     },
     body
   };
