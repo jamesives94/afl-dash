@@ -1,4 +1,4 @@
-import { careerRatingView, careerOptimisticHorizon } from "./lib/careerUncertainty";
+import { careerRatingView, careerOptimisticHorizon, careerNextSeasonOutcomes } from "./lib/careerUncertainty";
 import LastUpdatedFooter from "./LastUpdatedFooter";
 import { recordUploadDate } from "./lib/uploadDates";
 // src/App.tsx
@@ -1931,6 +1931,7 @@ function CareerProjectionDashboard({
         salary_pessimistic: isActual ? null : pessimisticSalary,
         AA: r.AA,
         Games: r.Games,
+        league: r.league,
         Seasons: r.Seasons,
         Season_90: (r as any).Season_90 ?? null,
         position: toTrimmedString(r.SourcePosition),
@@ -2241,6 +2242,7 @@ return [minFinal, maxFinal];
   }, [comparablePlayers, playerId, seasonFixed, showComparablePlayers]);
 
   const outcomeProbs = useMemo(() => {
+    if (selectedLeague === "AFL") return careerNextSeasonOutcomes(primaryTraj);
     const clamp01 = (x: any): number | null => {
       if (x == null) return null;
       const n = typeof x === "number" ? x : Number(String(x).trim());
@@ -2303,7 +2305,7 @@ return [minFinal, maxFinal];
       // Games probability is intentionally sourced from career_projections only.
       Games: pickProbFromTrajectory("Games"),
     };
-  }, [player, primaryTraj, pickProjectionRowForSeason, targetProjectionSeason, seasonFixed]);
+  }, [player, primaryTraj, pickProjectionRowForSeason, targetProjectionSeason, seasonFixed, selectedLeague]);
 
   const rankInfo = useMemo(() => {
     const snapSeason = lastActual?.season ?? null;
@@ -2672,6 +2674,8 @@ return [minFinal, maxFinal];
 
   const compareOutcomeProbs = useMemo(() => {
     if (!comparePlayer) return { AA: null as number | null, Games: null as number | null };
+    if (selectedLeague === "AFL") return careerNextSeasonOutcomes(compareTraj);
+    if (compareTraj.some((r: any) => r.league === "AFL")) return { AA: null, Games: null };
 
     const clamp01 = (x: any): number | null => {
       if (x == null) return null;
@@ -2726,7 +2730,7 @@ return [minFinal, maxFinal];
       // Games probability is intentionally sourced from career_projections only.
       Games: pickProbFromTrajectory("Games"),
     };
-  }, [comparePlayer, compareTraj, pickProjectionRowForSeason, compareTargetProjectionSeason, compareSeasonFixed]);
+  }, [comparePlayer, compareTraj, pickProjectionRowForSeason, compareTargetProjectionSeason, compareSeasonFixed, selectedLeague]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -3184,7 +3188,7 @@ return [minFinal, maxFinal];
 
             <div style={{ height: 1, background: "rgba(0,0,0,0.08)", marginTop: 4 }} />
 
-            <div style={{ fontSize: 12, fontWeight: 950, color: "#111", marginTop: 2 }}>Career Outcomes</div>
+            <div style={{ fontSize: 12, fontWeight: 950, color: "#111", marginTop: 2 }}>{selectedLeague === "AFL" ? "Next-season probabilities" : "Career Outcomes"}</div>
 
             {/* AA probability */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 60px 1.3fr", gap: 10, alignItems: "center" }}>
@@ -3197,9 +3201,9 @@ return [minFinal, maxFinal];
               </div>
             </div>
 
-            {/* 100 games probability */}
+            {/* AFL season appearance; the separate AFLW feed retains its milestone target. */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 60px 1.3fr", gap: 10, alignItems: "center" }}>
-              <div style={{ fontSize: 12, color: "rgba(0,0,0,0.55)", fontWeight: 800 }}>100+ Games</div>
+              <div style={{ fontSize: 12, color: "rgba(0,0,0,0.55)", fontWeight: 800 }}>{selectedLeague === "AFL" ? "Appearance" : "100+ Games"}</div>
               <div style={{ fontSize: 12, color: "#111", fontWeight: 950, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                 {fmtProbPct(outcomeProbs.Games)}
               </div>
@@ -3209,7 +3213,7 @@ return [minFinal, maxFinal];
             </div>
 
             <div style={{ marginTop: 8, fontSize: 11, color: "rgba(0,0,0,0.45)", fontStyle: "italic" }}>
-              *Outcomes probabilities are based on the most recent season form
+              {selectedLeague === "AFL" ? "Probabilities refer to next season. Appearance means at least one senior AFL game." : "*Outcomes probabilities are based on the most recent season form"}
             </div>
           </div>
         </Card>
@@ -3605,7 +3609,7 @@ return [minFinal, maxFinal];
                   </div>
 
                   <div style={{ marginTop: 10 }}>
-                    <div style={{ fontSize: 11, fontWeight: 900, color: "rgba(0,0,0,0.55)", marginBottom: 6 }}>Career outcomes</div>
+                    <div style={{ fontSize: 11, fontWeight: 900, color: "rgba(0,0,0,0.55)", marginBottom: 6 }}>{selectedLeague === "AFL" ? "Next-season probabilities" : "Career outcomes"}</div>
                     <table className="miniTable">
                       <thead>
                         <tr>
@@ -3618,7 +3622,7 @@ return [minFinal, maxFinal];
                       <tbody>
                         {[
                           { m: "All Australian", a: outcomeProbs.AA, b: compareOutcomeProbs.AA },
-                          { m: "100+ Games", a: outcomeProbs.Games, b: compareOutcomeProbs.Games },
+                          { m: selectedLeague === "AFL" ? "Appearance" : "100+ Games", a: outcomeProbs.Games, b: compareOutcomeProbs.Games },
                         ].map((r) => {
                           const a = r.a == null ? null : r.a * 100;
                           const b = r.b == null ? null : r.b * 100;

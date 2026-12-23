@@ -8,6 +8,16 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/careerUncertainty
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
 }).outputText,{exports:exportsObject});
 const view=exportsObject.careerRatingView;
+test('next-season outcomes use the AFL career horizon one probabilities only',()=>{
+  const outcomes=exportsObject.careerNextSeasonOutcomes;
+  const result=outcomes([{horizon:0,league:'AFL',AA:0,Games:150},
+    {horizon:3,league:'AFL',AA:.6,Games:.3},{horizon:1,league:'AFL',AA:.08,Games:.85}]);
+  assert.equal(result.AA,.08);assert.equal(result.Games,.85);
+  assert.equal(outcomes([{horizon:2,league:'AFL',AA:.2,Games:.6}]).AA,null);
+  assert.equal(outcomes([{horizon:1,league:'AFLW',AA:.2,Games:.6}]).Games,null);
+  assert.equal(outcomes([{horizon:1,league:'AFL',AA:0,Games:120}]).AA,0);
+  assert.equal(outcomes([{horizon:1,league:'AFL',AA:0,Games:120}]).Games,null);
+});
 test('optimistic horizons convert final-season years without changing legacy year counts',()=>{
   const horizon=exportsObject.careerOptimisticHorizon;
   assert.equal(horizon(2029,2026,3),3);
