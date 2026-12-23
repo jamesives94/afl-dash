@@ -30,3 +30,21 @@ overwrite dozens of individual files.
 
 Tests: `node --test api/data/releases.test.cjs scripts/test-data-release.cjs`
 and `npm run build`.
+
+## Career forecast contract
+
+AFL rating bands require `BandStatus=calibrated` and finite ordered endpoints.
+Missing or unsupported band status retains the point and omits the optimistic,
+pessimistic and interval overlays. Scenario selection also retains that point.
+A single supported horizon is drawn as a vertical interval, rather than an
+invisible one-point area. AFLW's existing legacy interval contract is preserved.
+
+The chart labels unsupported horizons uncalibrated and explains that ratings are
+conditional on appearing. Salary calculations are unchanged; the deferred
+availability adjustment is shown when the payload supplies that status.
+
+Run all contract tests with `node --test api/data/*.test.cjs scripts/test-data-release.cjs scripts/test-career-uncertainty.cjs`.
+Deployment and enabling release mode are separate rollout steps; these changes
+do not publish a data release. Verify authentication, single-player history,
+league filters, omitted bands and an intentionally missing release file in the
+deployed preview before promotion.

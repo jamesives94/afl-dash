@@ -1,0 +1,28 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const ts = require('typescript');
+const exportsObject = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/careerUncertainty.ts','utf8'),{
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+}).outputText,{exports:exportsObject});
+const view=exportsObject.careerRatingView;
+test('unsupported bands retain the point under every scenario and never fabricate bound lines',()=>{
+  for(const outlook of ['neutral','optimistic','pessimistic']) {
+    const r=view({estimate:10,lower:8,upper:12,Pessimistic:8,Optimistic:12,BandStatus:'uncalibrated'},outlook);
+    assert.equal(r.estimate,10);assert.equal(r.lower,null);assert.equal(r.upper,null);
+    assert.equal(r.optimistic,null);assert.equal(r.pessimistic,null);assert.equal(r.status,'uncalibrated');
+  }
+});
+test('calibrated intervals preserve their endpoints and coverage',()=>{
+  const r=view({estimate:10,lower:8,upper:12,BandStatus:'calibrated',NominalCoverage:.8},'optimistic');
+  assert.equal(r.estimate,12);assert.equal(r.lower,8);assert.equal(r.upper,12);assert.equal(r.nominalCoverage,.8);
+});
+test('hidden or invalid intervals cannot become visible as zero or a legacy band',()=>{
+  assert.equal(view({estimate:null,lower:8,upper:12,BandStatus:'forecast_not_displayed'}).estimate,null);
+  assert.equal(view({estimate:10,lower:12,upper:8,BandStatus:'calibrated'}).lower,null);
+  assert.equal(view({estimate:0,lower:null,upper:null,BandStatus:'uncalibrated'}).estimate,0);
+  assert.equal(view({estimate:10,lower:8,upper:12}).lower,null);
+  assert.equal(view({estimate:10,lower:8,upper:12},'neutral',true).lower,8);
+});

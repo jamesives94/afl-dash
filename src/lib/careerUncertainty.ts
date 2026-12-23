@@ -1,0 +1,27 @@
+export type CareerBandInput = {
+  estimate: number | null;
+  lower: number | null;
+  upper: number | null;
+  Pessimistic?: number | null;
+  Optimistic?: number | null;
+  BandStatus?: string;
+  NominalCoverage?: number | null;
+};
+
+export function careerRatingView(row: CareerBandInput, outlook = "neutral", allowLegacyIntervals = false) {
+  const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+  const hasPoint = finite(row.estimate);
+  // Explicitly unsupported bands override any residual legacy values.
+  const certified = row.BandStatus === "calibrated";
+  const legacy = allowLegacyIntervals && !row.BandStatus;
+  const usable = hasPoint && (certified || legacy) && finite(row.lower) && finite(row.upper) && row.lower <= row.upper;
+  const lower = usable ? row.lower : null;
+  const upper = usable ? row.upper : null;
+  const optimistic = usable && finite(row.Optimistic) ? row.Optimistic : upper;
+  const pessimistic = usable && finite(row.Pessimistic) ? row.Pessimistic : lower;
+  const estimate = !hasPoint ? null : outlook === "optimistic" && optimistic != null ? optimistic
+    : outlook === "pessimistic" && pessimistic != null ? pessimistic : row.estimate;
+  return { estimate, lower, upper, optimistic, pessimistic,
+    status: !hasPoint ? "forecast_not_displayed" : certified && usable ? "calibrated" : "uncalibrated",
+    nominalCoverage: certified && usable && finite(row.NominalCoverage) ? row.NominalCoverage : null };
+}

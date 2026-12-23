@@ -1,3 +1,4 @@
+import { careerRatingView } from "./lib/careerUncertainty";
 import LastUpdatedFooter from "./LastUpdatedFooter";
 import { recordUploadDate } from "./lib/uploadDates";
 // src/App.tsx
@@ -378,6 +379,10 @@ type CareerProjectionRow = {
   lower: number | null;
   upper: number | null;
   salary: number | null;
+  BandStatus?: string;
+  BandBasis?: string;
+  NominalCoverage?: number | null;
+  SalaryModelStatus?: string;
   Optimistic?: number | null;
   Pessimistic?: number | null;
   salary_opt?: number | null;
@@ -785,6 +790,10 @@ function mapCareerProjectionRow(r: Record<string, any>, fallbackLeague: LeagueCo
     Horizon: horizonN,
     Season: seasonN,
     estimate: toNumberOrNull(r["estimate"]),
+    BandStatus: toTrimmedString(r["BandStatus"]),
+    BandBasis: toTrimmedString(r["BandBasis"]),
+    NominalCoverage: toNumberOrNull(r["NominalCoverage"]),
+    SalaryModelStatus: toTrimmedString(r["SalaryModelStatus"]),
     lower: toNumberOrNull(r["lower"]),
     upper: toNumberOrNull(r["upper"]),
     salary: toNumberOrNull(r["salary"]),
@@ -1887,12 +1896,8 @@ function CareerProjectionDashboard({
         const n = typeof v === "number" ? v : Number(v);
         return Number.isFinite(n) ? n : null;
       };
-      const projEstimate =
-        outlook === "optimistic"
-          ? asNumOrNull((r as any).Optimistic ?? r.estimate)
-          : outlook === "pessimistic"
-          ? asNumOrNull((r as any).Pessimistic ?? r.estimate)
-          : asNumOrNull(r.estimate);
+      const ratingView = careerRatingView(r, outlook, String(r.league).toLowerCase() === "aflw");
+      const projEstimate = ratingView.estimate;
 
       const projSalary =
         outlook === "optimistic"
@@ -1900,13 +1905,13 @@ function CareerProjectionDashboard({
           : outlook === "pessimistic"
           ? asNumOrNull((r as any).salary_pes ?? r.salary)
           : asNumOrNull(r.salary);
-      const optimisticEstimate = asNumOrNull((r as any).Optimistic ?? r.estimate);
-      const pessimisticEstimate = asNumOrNull((r as any).Pessimistic ?? r.estimate);
+      const optimisticEstimate = ratingView.optimistic;
+      const pessimisticEstimate = ratingView.pessimistic;
       const optimisticSalary = asNumOrNull((r as any).salary_opt ?? r.salary);
       const pessimisticSalary = asNumOrNull((r as any).salary_pes ?? r.salary);
 
-      const lower = r.lower;
-      const upper = r.upper;
+      const lower = ratingView.lower;
+      const upper = ratingView.upper;
 
       return {
         season: r.Season,
@@ -1914,6 +1919,9 @@ function CareerProjectionDashboard({
         estimate: isActual ? null : projEstimate,
         optimistic: isActual ? null : optimisticEstimate,
         pessimistic: isActual ? null : pessimisticEstimate,
+        bandStatus: isActual ? null : ratingView.status,
+        nominalCoverage: ratingView.nominalCoverage,
+        salaryModelStatus: r.SalaryModelStatus,
         lower0: lower,
         band: lower != null && upper != null ? Math.max(0, upper - lower) : null,
         salary: isActual ? r.salary : projSalary,
@@ -1980,6 +1988,9 @@ function CareerProjectionDashboard({
         estimate_rating: d.estimate,
         optimistic_rating: d.optimistic,
         pessimistic_rating: d.pessimistic,
+        bandStatus: d.bandStatus,
+        nominalCoverage: d.nominalCoverage,
+        salaryModelStatus: d.salaryModelStatus,
         lower0_rating: d.lower0,
         band_rating: d.band,
         salary_actual: d.actual != null ? d.salary : null,
@@ -2056,8 +2067,8 @@ function CareerProjectionDashboard({
     for (const r of careerProjections) {
       if (!seasonSet.has(r.Season)) continue;
       if (isActualType((r as any).Type)) continue;
-      const v = typeof r.estimate === "number" ? r.estimate : Number(String(r.estimate ?? "").trim());
-      if (Number.isFinite(v)) values.push(v);
+      const v = r.estimate;
+      if (typeof v === "number" && Number.isFinite(v)) values.push(v);
     }
 
     if (!values.length) return { leagueAvg: null as number | null, top10Avg: null as number | null };
@@ -3313,7 +3324,10 @@ return [minFinal, maxFinal];
                     if (!Number.isFinite(val)) return ["—", n];
                     return [val.toFixed(1), n];
                   }}
-                  labelFormatter={(l) => `Season ${l}`}
+                  labelFormatter={(l, items) => {
+                    const row = items?.[0]?.payload;
+                    return `Season ${l}${row?.bandStatus === "uncalibrated" ? " · Uncalibrated interval" : row?.bandStatus === "calibrated" ? " · Calibrated interval" : ""}`;
+                  }}
                 />
 
                 {ratingBenchmarks.leagueAvg != null ? (
@@ -3386,7 +3400,7 @@ return [minFinal, maxFinal];
                   strokeWidth={2}
                   dot={false}
                   activeDot={false}
-                  connectNulls
+                  connectNulls={false}
                   isAnimationActive={false}
                 >
                   <LabelList
@@ -3414,7 +3428,7 @@ return [minFinal, maxFinal];
                   strokeWidth={2}
                   dot={false}
                   activeDot={false}
-                  connectNulls
+                  connectNulls={false}
                   isAnimationActive={false}
                 >
                   <LabelList
@@ -3432,6 +3446,12 @@ return [minFinal, maxFinal];
                   />
                 </Line>
 
+
+                {chartTrajectory.filter((row: any) => row.bandStatus === "calibrated" && row.lower0 != null && row.band != null).map((row: any) => (
+                  <ReferenceLine key={`interval-${row.season}`} segment={[
+                    { x: row.season, y: row.lower0 }, { x: row.season, y: row.lower0 + row.band }
+                  ]} stroke={teamColor} strokeOpacity={0.45} strokeWidth={4} />
+                ))}
 
                 <Line
                   type="monotone"
@@ -3480,8 +3500,13 @@ return [minFinal, maxFinal];
             <div style={{ marginTop: 8, fontSize: 12, color: "rgba(0,0,0,0.55)" }}>
               {projectionMetric === "salary"
                 ? "Salary mode keeps the rating trajectory and swaps the projected labels/tooltips to salary values. Compare series is dashed."
-                : "Shaded band = lower/upper confidence interval (when available). Dashed lines = league avg + top 10% avg rating. Compare series is dashed."}
-              <span style={{ color: "rgba(0,0,0,0.34)" }}> Optimistic and pessimistic trend lines are always shown as softer overlays.</span>
+                : "Rating forecasts are conditional on appearing. Supported intervals show the calibrated range; other years retain the point forecast and are labelled uncalibrated."}
+              {primaryTraj.some((row: any) => row.bandStatus === "uncalibrated") && (
+                <span role="status"> Uncalibrated: no supported uncertainty band for one or more forecast years. Scenario selections retain the point where no band is available.</span>
+              )}
+              {projectionMetric === "salary" && primaryTraj.some((row: any) => row.salaryModelStatus === "availability_adjustment_deferred") && (
+                <span role="status"> Salary valuation awaits the availability adjustment.</span>
+              )}
             </div>
         </Card>
       </div>
