@@ -8,6 +8,16 @@ export type CareerBandInput = {
   NominalCoverage?: number | null;
 };
 
+export function careerOptimisticHorizon(finalSeasonOrYears: number | null, sourceSeason: number | null, fallback: number | null) {
+  if (finalSeasonOrYears == null || !Number.isFinite(finalSeasonOrYears) || finalSeasonOrYears <= 0) return fallback;
+  // Current exports contain a calendar year; older feeds can contain a year count.
+  if (finalSeasonOrYears >= 1900) {
+    return sourceSeason != null && Number.isFinite(sourceSeason) && sourceSeason >= 1900
+      ? Math.max(0, finalSeasonOrYears - sourceSeason) : fallback;
+  }
+  return finalSeasonOrYears;
+}
+
 export function careerRatingView(row: CareerBandInput, outlook = "neutral", allowLegacyIntervals = false) {
   const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
   const hasPoint = finite(row.estimate);

@@ -1,4 +1,4 @@
-import { careerRatingView } from "./lib/careerUncertainty";
+import { careerRatingView, careerOptimisticHorizon } from "./lib/careerUncertainty";
 import LastUpdatedFooter from "./LastUpdatedFooter";
 import { recordUploadDate } from "./lib/uploadDates";
 // src/App.tsx
@@ -1875,7 +1875,9 @@ function CareerProjectionDashboard({
     };
 
     const seasonsNeutral = pickFirstPositive(rows.map((r) => (r as any).Seasons));
-    const seasonsOpt = pickFirstPositive(rows.map((r) => (r as any).Season_90));
+    const projectionSourceSeason = rows.find((r) => r.Horizon != null && r.Horizon > 0)?.SourceSeason ?? null;
+    const seasonsOpt = careerOptimisticHorizon(
+      pickFirstPositive(rows.map((r) => (r as any).Season_90)), projectionSourceSeason, seasonsNeutral);
     const yearsToProject = outlook === "optimistic" ? seasonsOpt ?? seasonsNeutral : seasonsNeutral;
 
     const filteredRows = yearsToProject

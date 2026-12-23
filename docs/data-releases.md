@@ -50,3 +50,31 @@ Deployment and enabling release mode are separate rollout steps; these changes
 do not publish a data release. Verify authentication, single-player history,
 league filters, omitted bands and an intentionally missing release file in the
 deployed preview before promotion.
+
+## Career staging environment
+
+The repair branch deploys to the isolated `careerstage` Azure environment. Its
+GitHub workflow runs the release contract tests before deployment and uses the
+separate `CAREER_STAGING_DATA_API_KEY` secret. The production build/deployment
+steps run only on `main`. Both API deployments explicitly select Node 22.
+
+The staging API uses `DATA_RELEASES_ENABLED=true` and a dedicated private blob
+container. It must not use the production `current-release.json` for pointer
+rotation or fault-injection checks. Missing release files return a non-cacheable
+404 with a short message; they never read the root-level file.
+
+Run the deployed API checks against the complete exact local staging bundle:
+
+```sh
+STAGING_BASE_URL=https://your-preview.azurestaticapps.net DATA_API_KEY=... \
+  node scripts/check-staging-release.cjs /path/to/complete-bundle RELEASE_ID \
+  /path/to/api-checks.json OPTIONAL_FAULT_RELEASE_ID
+```
+
+The optional fault release contains only a synthetic combined league payload and
+intentionally lacks the career file. Real browser tests additionally verify that
+a page stays pinned while the staging pointer changes, a reload selects the new
+release, player history and league views work, and unsupported forecast bands
+stay absent across outlook selections. An API key embedded in the frontend is the
+existing application contract; these checks do not certify private end-user
+access control.

@@ -8,6 +8,15 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/careerUncertainty
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
 }).outputText,{exports:exportsObject});
 const view=exportsObject.careerRatingView;
+test('optimistic horizons convert final-season years without changing legacy year counts',()=>{
+  const horizon=exportsObject.careerOptimisticHorizon;
+  assert.equal(horizon(2029,2026,3),3);
+  assert.equal(horizon(2034,2026,8),8);
+  assert.equal(horizon(6,2026,3),6);
+  assert.equal(horizon(2025,2026,3),0);
+  assert.equal(horizon(2029,null,3),3);
+  assert.equal(horizon(null,2026,3),3);
+});
 test('unsupported bands retain the point under every scenario and never fabricate bound lines',()=>{
   for(const outlook of ['neutral','optimistic','pessimistic']) {
     const r=view({estimate:10,lower:8,upper:12,Pessimistic:8,Optimistic:12,BandStatus:'uncalibrated'},outlook);
