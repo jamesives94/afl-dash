@@ -1917,6 +1917,7 @@ function CareerProjectionDashboard({
 
       return {
         season: r.Season,
+        isActual,
         actual: isActual ? r.estimate : null,
         estimate: isActual ? null : projEstimate,
         optimistic: isActual ? null : optimisticEstimate,

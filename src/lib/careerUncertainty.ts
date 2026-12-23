@@ -18,8 +18,9 @@ export function careerOptimisticHorizon(finalSeasonOrYears: number | null, sourc
   return finalSeasonOrYears;
 }
 
-export function careerNextSeasonOutcomes(rows: Array<{ horizon: number; league?: string; AA: number | null; Games: number | null }>) {
-  const row = rows.find((r) => r.horizon === 1 && r.league === "AFL");
+export function careerNextSeasonOutcomes(rows: Array<{ horizon: number; isActual: boolean; league?: string; AA: number | null; Games: number | null }>) {
+  // Historical rows also use positive horizons, counting backwards from the source season.
+  const row = rows.find((r) => r.isActual === false && r.horizon === 1 && r.league === "AFL");
   const probability = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1 ? n : null;
   // The career export's legacy Games field is season appearance, not a 100-game milestone.
   return { AA: probability(row?.AA), Games: probability(row?.Games) };

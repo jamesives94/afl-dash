@@ -10,13 +10,22 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/careerUncertainty
 const view=exportsObject.careerRatingView;
 test('next-season outcomes use the AFL career horizon one probabilities only',()=>{
   const outcomes=exportsObject.careerNextSeasonOutcomes;
-  const result=outcomes([{horizon:0,league:'AFL',AA:0,Games:150},
-    {horizon:3,league:'AFL',AA:.6,Games:.3},{horizon:1,league:'AFL',AA:.08,Games:.85}]);
+  const result=outcomes([{horizon:0,isActual:true,league:'AFL',AA:0,Games:150},
+    {horizon:3,isActual:false,league:'AFL',AA:.6,Games:.3},{horizon:1,isActual:false,league:'AFL',AA:.08,Games:.85}]);
   assert.equal(result.AA,.08);assert.equal(result.Games,.85);
-  assert.equal(outcomes([{horizon:2,league:'AFL',AA:.2,Games:.6}]).AA,null);
-  assert.equal(outcomes([{horizon:1,league:'AFLW',AA:.2,Games:.6}]).Games,null);
-  assert.equal(outcomes([{horizon:1,league:'AFL',AA:0,Games:120}]).AA,0);
-  assert.equal(outcomes([{horizon:1,league:'AFL',AA:0,Games:120}]).Games,null);
+  assert.equal(outcomes([{horizon:2,isActual:false,league:'AFL',AA:.2,Games:.6}]).AA,null);
+  assert.equal(outcomes([{horizon:1,isActual:false,league:'AFLW',AA:.2,Games:.6}]).Games,null);
+  assert.equal(outcomes([{horizon:1,isActual:false,league:'AFL',AA:0,Games:120}]).AA,0);
+  assert.equal(outcomes([{horizon:1,isActual:false,league:'AFL',AA:0,Games:120}]).Games,null);
+});
+test('historical horizon one never shadows next season, including when its rating is hidden',()=>{
+  const outcomes=exportsObject.careerNextSeasonOutcomes;
+  const historical={horizon:1,isActual:true,league:'AFL',AA:0,Games:1};
+  const projected={horizon:1,isActual:false,league:'AFL',AA:.08,Games:.45,estimate:null};
+  const result=outcomes([historical,projected]);
+  assert.equal(result.AA,.08);assert.equal(result.Games,.45);
+  assert.equal(outcomes([historical]).AA,null);
+  assert.equal(outcomes([historical]).Games,null);
 });
 test('optimistic horizons convert final-season years without changing legacy year counts',()=>{
   const horizon=exportsObject.careerOptimisticHorizon;
