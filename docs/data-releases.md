@@ -21,8 +21,10 @@ Rollout order:
 3. Validate it against the exact baseline and promote `current-release.json`.
 4. Enable `DATA_RELEASES_ENABLED=true` and reload the dashboard.
 5. Enable automated release publishing only after full pipeline validation and
-   the new-data acceptance rules are agreed. The pipeline's root-file uploader
-   remains the default until that final rollout step.
+   the new-data acceptance rules are agreed. The repaired pipeline defaults to
+   immutable publishing; `TAS_DASHBOARD_PUBLISH_MODE=legacy` is an explicit
+   compatibility setting, not the rollout default. Coordinate the producer and
+   consumer settings before resuming scheduled publication.
 
 Keep old releases while open pages can still be using them. Rollback changes the
 pointer conditionally to a previously validated complete release; it does not
