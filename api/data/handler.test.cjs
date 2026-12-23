@@ -56,3 +56,22 @@ test('league fallback stays in the selected release and filters the combined JSO
   assert.equal(context.res.body.selectedLeague,'aflw');
   assert.ok(h.requested.every(value=>value.startsWith(`releases/${release}/`)));
 });
+
+test('a missing release file returns a clear error without root fallback or a stack trace', async () => {
+  const release='c'.repeat(64), h=handler({'career_dashboard_2026.json':{stale:true}}), context={};
+  await h.run(context,{headers:{'x-data-key':'test-key'},query:{file:'career_dashboard_2026.json',release}});
+  assert.equal(context.res.status,404);
+  assert.match(context.res.body.message,/selected release/);
+  assert.equal(context.res.headers['cache-control'],'no-store');
+  assert.deepEqual(h.requested,[`releases/${release}/career_dashboard_2026.json`]);
+});
+
+test('missing or incorrect API credentials cannot read a release', async () => {
+  const h=handler({});
+  for(const headers of [{},{'x-data-key':'wrong'}]) {
+    const context={};
+    await h.run(context,{headers,query:{file:'__release__'}});
+    assert.equal(context.res.status,401);
+  }
+  assert.equal(h.requested.length,0);
+});

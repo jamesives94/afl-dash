@@ -157,7 +157,12 @@ module.exports = async function (context, req) {
 
     context.res = buildJsonResponse(body, props, "MISS", blobName);
   } catch (err) {
-    context.res = { status: 500, body: String(err?.stack || err) };
+    const missing = err?.statusCode === 404 || err?.status_code === 404;
+    context.res = {
+      status: missing ? 404 : 500,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+      body: { message: missing ? "Requested data is missing from the selected release" : "Unable to load dashboard data" },
+    };
   }
 };
 
