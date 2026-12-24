@@ -3,6 +3,7 @@ const Papa = require("papaparse");
 const { releaseRequest } = require("./releases");
 const { createDataCache } = require("./cache");
 const { resolveHistory, readHistory } = require("./history");
+const { acceptsGzip, resolveCompressed, readCompressed } = require("./compressed");
 
 const CURRENT_SEASON = 2026;
 const RECENT_SEASON_WINDOW = 3;
@@ -108,8 +109,14 @@ module.exports = async function (context, req) {
       return;
     }
     const league = String(req.query.league || "").trim().toLowerCase();
-    const resolvedBlob = (playerId && await resolveHistory(containerClient, containerName, release.prefix, playerId)) ||
+    let resolvedBlob = (playerId && await resolveHistory(containerClient, containerName, release.prefix, playerId)) ||
       await resolveBlobClient(containerClient, file, league, release.prefix);
+    // Combined league fallbacks still need filtering; all normal split payloads
+    // can be passed through byte-for-byte without parsing or serializing JSON.
+    const needsLeagueFilter=resolvedBlob.blobName.endsWith('/league_trends.json')&&(league==='afl'||league==='aflw');
+    if(!playerId&&file.endsWith('.json')&&!needsLeagueFilter&&acceptsGzip(req.headers['accept-encoding'])){
+      resolvedBlob=await resolveCompressed(containerClient,containerName,release.prefix,resolvedBlob)||resolvedBlob;
+    }
     const blobClient = resolvedBlob.blobClient;
     const blobName = resolvedBlob.blobName;
     const props = resolvedBlob.props;
@@ -120,7 +127,11 @@ module.exports = async function (context, req) {
       props.etag || "",
       props.lastModified ? props.lastModified.toISOString() : ""
     ].join("|");
-    const loaded = await memoryCache.load(sourceCacheKey+(playerId?'|history-index':'|full'),async()=>{
+    const loaded = await memoryCache.load(sourceCacheKey+(playerId?'|history-index':resolvedBlob.compressedEntry?'|gzip':'|full'),async()=>{
+      if(resolvedBlob.compressedEntry){
+        const body=await readCompressed(blobClient,resolvedBlob.compressedEntry);
+        return {value:body,bytes:body.length};
+      }
       const rawText=resolvedBlob.historyEntry ? await readHistory(blobClient,resolvedBlob.historyEntry) :
         await streamToString((await blobClient.download()).readableStreamBody);
       if(playerId){
@@ -145,8 +156,9 @@ module.exports = async function (context, req) {
       return {value:body,bytes:2*Buffer.byteLength(body,'utf8')};
     });
     const body=playerId ? loaded.value.get(playerId)||JSON.stringify({playerId,games:[]}) : loaded.value;
-    context.res = buildJsonResponse(body,props,loaded.cache,blobName);
+    context.res = buildJsonResponse(body,props,loaded.cache,blobName,Boolean(resolvedBlob.compressedEntry));
   } catch (err) {
+    context.log?.error?.('Dashboard data load failed', {name:err?.name,code:err?.code,status:err?.statusCode||err?.status_code});
     const missing = err?.statusCode === 404 || err?.status_code === 404;
     context.res = {
       status: missing ? 404 : 500,
@@ -173,14 +185,15 @@ async function resolveBlobClient(containerClient, file, league, prefix = "") {
   return { blobClient, blobName: `${prefix}${file}`, props };
 }
 
-function buildJsonResponse(body, props, cacheStatus, sourceFile) {
+function buildJsonResponse(body, props, cacheStatus, sourceFile, compressed=false) {
   const lastModified = props.lastModified ? props.lastModified.toUTCString() : undefined;
   return {
     status: 200,
     headers: {
       "content-type": "application/json",
       "cache-control": `private, max-age=${RESPONSE_CACHE_SECONDS}`,
-      "vary": "x-data-key",
+      "vary": "x-data-key, accept-encoding",
+      ...(compressed ? {"content-encoding":"gzip"} : {}),
       "etag": props.etag || "",
       "last-modified": lastModified || "",
       "x-file-last-modified": lastModified || "",

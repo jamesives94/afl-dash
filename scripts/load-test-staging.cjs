@@ -40,6 +40,7 @@ async function request(phase,user,cycle,file,params={}) {
     if(file!=='__release__' && r.headers.get('x-data-release')!==config.release)throw new Error('Mixed data release');
     if(file!=='__release__' && !r.headers.get('x-data-source-file')?.startsWith('releases/'+config.release+'/'))throw new Error('Unpinned source');
     if(params.playerId && config.history_shards && !/\/player_history_\d\d\.json\.gz$/.test(record.source_file||''))throw new Error('Unexpected history source');
+    if(file.endsWith('.json')&&!params.playerId&&config.bulk_compression&&!/\.json\.gz$/.test(record.source_file||''))throw new Error('Unexpected bulk source');
     const hash=crypto.createHash('sha256'), small=[];let size=0;
     for await(const chunk of r.body){
       if(record.first_byte_ms===undefined)record.first_byte_ms=performance.now()-t;
@@ -59,7 +60,7 @@ async function request(phase,user,cycle,file,params={}) {
   } catch(e) {
     record.error=e.name==='AbortError'?'Request timed out or aborted':String(e.message);
     unexpected++;
-    if(unexpected>=5 || /safety limit|digest mismatch|Mixed|Unpinned|pointer changed|Incorrect|Unexpected history source/.test(record.error)){
+    if(unexpected>=5 || /safety limit|digest mismatch|Mixed|Unpinned|pointer changed|Incorrect|Unexpected (history|bulk) source/.test(record.error)){
       stop=true;for(const c of active)c.abort();
     }
   } finally {

@@ -48,4 +48,4 @@ async function readHistory(client,entry){
   return (await unzip(raw)).toString('utf8');
 }
 
-module.exports={resolveHistory,readHistory,shardName};
+module.exports={resolveHistory,readHistory,shardName,readBuffer};

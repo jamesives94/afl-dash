@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { Readable } = require('node:stream');
 const { releaseRequest } = require('./releases.js');
 const {createHash}=require('node:crypto');
-const {gzipSync}=require('node:zlib');
+const {gzipSync,gunzipSync}=require('node:zlib');
 
 function shardedFiles(release,playerId,games){
   const {shardName}=require('./history');
@@ -37,6 +37,8 @@ function handler(files) {
   // A separate function worker has separate module caches.
   delete require.cache[require.resolve('./history')];
   const history=require('./history');
+  delete require.cache[require.resolve('./compressed')];
+  const compressed=require('./compressed');
   vm.runInNewContext(fs.readFileSync('api/data/index.js','utf8'), {
     module, Buffer, Date, Map, global: {},
     process: { env: { DATA_API_KEY: 'test-key', AZURE_STORAGE_CONNECTION_STRING: 'test', DATA_RELEASES_ENABLED: 'true' } },
@@ -48,6 +50,7 @@ function handler(files) {
       if (name === './releases') return { releaseRequest };
       if (name === './cache') return require('./cache');
       if (name === './history') return history;
+      if (name === './compressed') return compressed;
       throw new Error(name);
     },
   });
@@ -152,4 +155,36 @@ test('missing or corrupt declared shard never falls back to a complete source',a
     assert.equal(context.res.status,corrupt?500:404);
     assert.ok(h.requested.every(name=>!name.endsWith('second_tier_ratings_payload.json')));
   }
+});
+
+test('precompressed JSON returns exact gzip bytes, respects negotiation and shares concurrent reads',async()=>{
+  const release='5'.repeat(64),file='career_dashboard_2026.json',prefix=`releases/${release}/`;
+  const raw=Buffer.from('{ "rating": 7.0000, "missing": null }\n'),zipped=gzipSync(raw);
+  const manifest={version:1,encoding:'gzip',files:{[file]:{file:file+'.gz',size:zipped.length,
+    sha256:createHash('sha256').update(zipped).digest('hex'),source_size:raw.length,
+    source_sha256:createHash('sha256').update(raw).digest('hex')}}};
+  const h=handler({[prefix+file]:raw,[prefix+file+'.gz']:zipped,[prefix+'dashboard_compression_manifest.json']:manifest});
+  await Promise.all(Array.from({length:25},async()=>{
+    const context={};await h.run(context,{headers:{'x-data-key':'test-key','accept-encoding':'gzip, br'},query:{file,release}});
+    assert.equal(context.res.status,200);assert.equal(context.res.headers['content-encoding'],'gzip');
+    assert.deepEqual(gunzipSync(context.res.body),raw);assert.deepEqual(context.res.body,zipped);
+  }));
+  assert.equal(h.downloaded.length,2,'Only the manifest and compressed representation are downloaded');
+  const plain={};await h.run(plain,{headers:{'x-data-key':'test-key','accept-encoding':'gzip;q=0, identity'},query:{file,release}});
+  assert.equal(plain.res.status,200);assert.equal(plain.res.headers['content-encoding'],undefined);
+  assert.equal(plain.res.body,raw.toString());assert.match(plain.res.headers.vary,/accept-encoding/);
+});
+
+test('gzip negotiation honours explicit refusal and wildcard weights',()=>{
+  const {acceptsGzip}=require('./compressed');
+  for(const header of ['gzip','br, GZIP;q=0.5','*;q=1'])assert.equal(acceptsGzip(header),true);
+  for(const header of ['', 'br','gzip;q=0,*;q=1','gzip;q=bad','gzip;q=2'])assert.equal(acceptsGzip(header),false);
+});
+
+test('a declared missing compressed response fails without raw or root fallback',async()=>{
+  const release='6'.repeat(64),file='career_dashboard_2026.json',prefix=`releases/${release}/`;
+  const h=handler({[prefix+file]:{rating:7},[prefix+'dashboard_compression_manifest.json']:{version:1,encoding:'gzip',
+    files:{[file]:{file:file+'.gz',size:20,sha256:'0'.repeat(64),source_size:12,source_sha256:'1'.repeat(64)}}}}),context={};
+  await h.run(context,{headers:{'x-data-key':'test-key','accept-encoding':'gzip'},query:{file,release}});
+  assert.equal(context.res.status,404);assert.deepEqual(h.downloaded,[prefix+'dashboard_compression_manifest.json']);
 });
