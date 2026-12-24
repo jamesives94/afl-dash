@@ -1,8 +1,8 @@
 {
   "base_url": "https://gray-bush-05700bb10-careerstage.centralus.4.azurestaticapps.net",
-  "release": "2a0b168bc65858df5376bf371708ff1637d30087975de43ad6abf8060592ca6d",
+  "release": "31da98fd1409791e638644f910fa74dc5b50103f60135658c77b9b5d925ba016",
   "sha256": {
-    "career_dashboard_2026.json": "7c4d420ea3c83b537e4068786303c11d4efea8894f5de9915c30a4be6d73b42a",
+    "career_dashboard_2026.json": "81e0675f6402890a0e241ae49d7d86ee6e8a44b1fb96e72bd61774930e8c89f1",
     "team_dashboard_2026.json": "49a287933ced6d7828cd8e0e1de56fdbb5f2e0ffc250a3ae88fff22366cf0409",
     "league_trends.json:afl": "9ca42dbff875701b99f19e09828b15dbb3d06b141d4d71fe5287bb70d4c38728",
     "league_trends.json:aflw": "8c513e49affe715eaaade19207f1fc4957a1a6b7aab1acd34dfda76ecbf8e549",
