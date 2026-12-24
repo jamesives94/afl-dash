@@ -16,6 +16,7 @@ if (!['baseline','full'].includes(profile)) throw new Error('Unknown load profil
 const phases = profile === 'baseline' ? [{name:'baseline',users:1,cycles:1,initial_p95_ms:10000,interaction_p95_ms:2000}]
   : [{name:'baseline',users:1,cycles:1,initial_p95_ms:10000,interaction_p95_ms:2000},
      {name:'normal',users:10,cycles:2,initial_p95_ms:10000,interaction_p95_ms:2000},
+     {name:'sustained',users:10,cycles:1,seconds:300,initial_p95_ms:10000,interaction_p95_ms:2000},
      {name:'burst',users:25,cycles:1,initial_p95_ms:15000,interaction_p95_ms:5000},
      {name:'recovery',users:1,cycles:2,initial_p95_ms:10000,interaction_p95_ms:2000}];
 const started = new Date().toISOString(), start = performance.now();
@@ -25,7 +26,7 @@ const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const percentile = (xs,p) => xs.length ? [...xs].sort((a,b)=>a-b)[Math.ceil(p*xs.length)-1] : null;
 const stats = xs => ({n:xs.length,p50_ms:percentile(xs,.5),p95_ms:percentile(xs,.95),max_ms:xs.length?Math.max(...xs):null});
 async function request(phase,user,cycle,file,params={}) {
-  if (stop || requests.length>=600 || performance.now()-start>600000) throw new Error('Load safety limit reached');
+  if (stop || requests.length>=2000 || performance.now()-start>600000) throw new Error('Load safety limit reached');
   const controller = new AbortController(); active.add(controller);
   const timer = setTimeout(()=>controller.abort(),60000), t=performance.now();
   const record={phase,user,cycle,file,...params,ok:false};
@@ -75,10 +76,19 @@ async function userJourney(phase,user){
       await request(phase.name,user,cycle,'league_trends.json',{league:user%2?'aflw':'afl'});
       for(let i=0;i<2;i++){
         await pause(1000);
-        await request(phase.name,user,cycle,'second_tier_ratings_payload.json',{playerId:config.player_ids[(user+i)%config.player_ids.length]});
+        await request(phase.name,user,cycle,'second_tier_ratings_payload.json',{playerId:config.player_ids[(user*2+i+cycle*phase.users*2)%config.player_ids.length]});
       }
       await pause(1500);
     }catch(e){journeys.push({phase:phase.name,user,cycle,ok:false,error:e.message});return;}
+  }
+  if(phase.seconds){
+    const end=performance.now()+phase.seconds*1000;let browse=0;
+    while(!stop&&performance.now()<end){
+      await pause(5000);if(stop)break;
+      try{await request(phase.name,user,'browse-'+browse,'second_tier_ratings_payload.json',
+        {playerId:config.player_ids[(user+phase.users*browse++)%config.player_ids.length]});}
+      catch(e){journeys.push({phase:phase.name,user,ok:false,error:e.message});break;}
+    }
   }
 }
 function save(){
@@ -97,7 +107,8 @@ function save(){
     const initial=stats(js.map(j=>j.initial_ms));
     const interaction=stats(rs.filter(r=>r.ok&&(r.playerId||r.file==='__release__')).map(r=>r.elapsed_ms));
     const errors=rs.filter(r=>!r.ok).length;
-    const result={...phase,requests:rs.length,errors,error_rate:rs.length?errors/rs.length:1,initial,interaction,
+    const result={...phase,requests:rs.length,unique_players:new Set(rs.filter(r=>r.playerId).map(r=>r.playerId)).size,
+      errors,error_rate:rs.length?errors/rs.length:1,initial,interaction,
       bulk:stats(rs.filter(r=>r.ok&&!r.playerId&&r.file!=='__release__').map(r=>r.elapsed_ms)),
       cache_hits:rs.filter(r=>r.cache==='HIT').length,cache_misses:rs.filter(r=>r.cache==='MISS').length};
     result.pass=js.length===phase.users*phase.cycles && result.error_rate<.01 && initial.p95_ms<=phase.initial_p95_ms && interaction.p95_ms<=phase.interaction_p95_ms && !stop;
