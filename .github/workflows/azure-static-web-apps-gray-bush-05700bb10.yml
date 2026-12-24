@@ -19,7 +19,7 @@ jobs:
         run: npm ci
 
       - name: Test release contracts
-        run: node --test api/data/*.test.cjs scripts/test-data-release.cjs scripts/test-career-uncertainty.cjs
+        run: node --test api/data/*.test.cjs scripts/test-data-release.cjs scripts/test-career-uncertainty.cjs tests/*.test.cjs
 
       - name: Build production
         if: github.ref == 'refs/heads/main'
