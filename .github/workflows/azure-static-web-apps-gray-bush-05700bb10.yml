@@ -59,3 +59,19 @@ jobs:
           api_location: "api"
           skip_app_build: true
           deployment_environment: "careerstage"
+
+      - name: Load test isolated staging
+        if: github.ref == 'refs/heads/fix/career-release-contract-20261223'
+        timeout-minutes: 12
+        run: node scripts/load-test-staging.cjs config/staging-load-test.json staging-load-results.json
+        env:
+          DATA_API_KEY: ${{ secrets.CAREER_STAGING_DATA_API_KEY }}
+          LOAD_CLIENT_REGION: GitHub-hosted Ubuntu (geographic region not guaranteed)
+
+      - name: Preserve staging load evidence
+        if: always() && github.ref == 'refs/heads/fix/career-release-contract-20261223'
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-load-results
+          path: staging-load-results.json
+          if-no-files-found: ignore
