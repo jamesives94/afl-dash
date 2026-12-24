@@ -58,6 +58,10 @@ function local(name) {return JSON.parse(fs.readFileSync(path.join(bundle,name),'
     for(const playerId of [...ids,ids[0]]) {
       const result=await request('second_tier_ratings_payload.json',{release,playerId});sameRelease(result);
       assert.deepEqual(result.json,{playerId,games:data.gamesByPlayer[playerId]});
+      if(fs.existsSync(path.join(bundle,'player_history_manifest.json'))){
+        const shard=require('../api/data/history').shardName(playerId);
+        assert.equal(result.response.headers.get('x-data-source-file'),`releases/${release}/${shard}`);
+      }
     }
   });
   if(faultRelease) {

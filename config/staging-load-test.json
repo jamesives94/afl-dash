@@ -5,7 +5,12 @@
     "career_dashboard_2026.json": "7c4d420ea3c83b537e4068786303c11d4efea8894f5de9915c30a4be6d73b42a",
     "team_dashboard_2026.json": "49a287933ced6d7828cd8e0e1de56fdbb5f2e0ffc250a3ae88fff22366cf0409",
     "league_trends.json:afl": "9ca42dbff875701b99f19e09828b15dbb3d06b141d4d71fe5287bb70d4c38728",
-    "league_trends.json:aflw": "8c513e49affe715eaaade19207f1fc4957a1a6b7aab1acd34dfda76ecbf8e549"
+    "league_trends.json:aflw": "8c513e49affe715eaaade19207f1fc4957a1a6b7aab1acd34dfda76ecbf8e549",
+    "second_tier_ratings_payload_mens_u18.json": "62d452f81ef23dc1a659760fb1934ce680beb4f9ccb15484acde4c7044714527",
+    "tier2_champion_ratings_2026.json": "1b4491bd009760574b16b344dbac5fb10bb329036dc00fd5aab7489167d6e959",
+    "second_tier_ratings_payload_womens.json": "613862f5e4bc30bfa407ea801562fa7f535a07b635f362ab19f3878cf795408c",
+    "second_tier_ratings_payload_second_tier_senior.json": "918da2ac02cd1eb06a4c77fb101d78cad4c65f1f3e3af0905ddcfeae906f6ca0",
+    "second_tier_ratings_payload.json": "1216daa9a25ba1198e3603b667a6a56bbf8836796d5f2e631b08225579106efc"
   },
   "player_ids": [
     "1023787",
@@ -130,5 +135,50 @@
     "1032053": "4b005bb79fc0fd65653b6d39891e0869ffccaad2bb0109da57438c22c6f4cd3d",
     "1032106": "5afff975bf0772c86079c9348f3ea16ee641d38b07497145cb9f2699e54cc4f2",
     "1036095": "30d4b503c862590d7b544c35f4ca04866ee255f577fd13f7c74b7e62e495a3a0"
-  }
+  },
+  "history_shards": true,
+  "journeys": [
+    {
+      "name": "career",
+      "files": [
+        "team_dashboard_2026.json",
+        "career_dashboard_2026.json"
+      ]
+    },
+    {
+      "name": "career",
+      "files": [
+        "team_dashboard_2026.json",
+        "career_dashboard_2026.json"
+      ]
+    },
+    {
+      "name": "prospects_mens_u18",
+      "files": [
+        "second_tier_ratings_payload_mens_u18.json",
+        "tier2_champion_ratings_2026.json"
+      ]
+    },
+    {
+      "name": "prospects_womens",
+      "files": [
+        "second_tier_ratings_payload_womens.json",
+        "tier2_champion_ratings_2026.json"
+      ]
+    },
+    {
+      "name": "prospects_senior",
+      "files": [
+        "second_tier_ratings_payload_second_tier_senior.json",
+        "tier2_champion_ratings_2026.json"
+      ]
+    },
+    {
+      "name": "prospects_all",
+      "files": [
+        "second_tier_ratings_payload.json",
+        "tier2_champion_ratings_2026.json"
+      ]
+    }
+  ]
 }

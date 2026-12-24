@@ -34,10 +34,12 @@ async function request(phase,user,cycle,file,params={}) {
     const q = new URLSearchParams({file,...(file==='__release__'?{}:{release:config.release}),...params});
     const r = await fetch(config.base_url+'/api/data?'+q,{headers:{'x-data-key':key},signal:controller.signal});
     record.status=r.status;record.headers_ms=performance.now()-t;record.cache=r.headers.get('x-data-cache');
+    record.source_file=r.headers.get('x-data-source-file');
     record.content_encoding=r.headers.get('content-encoding');record.content_length=r.headers.get('content-length');
     if(r.status!==200)throw new Error('Unexpected HTTP '+r.status);
     if(file!=='__release__' && r.headers.get('x-data-release')!==config.release)throw new Error('Mixed data release');
     if(file!=='__release__' && !r.headers.get('x-data-source-file')?.startsWith('releases/'+config.release+'/'))throw new Error('Unpinned source');
+    if(params.playerId && config.history_shards && !/\/player_history_\d\d\.json\.gz$/.test(record.source_file||''))throw new Error('Unexpected history source');
     const hash=crypto.createHash('sha256'), small=[];let size=0;
     for await(const chunk of r.body){
       if(record.first_byte_ms===undefined)record.first_byte_ms=performance.now()-t;
@@ -57,7 +59,7 @@ async function request(phase,user,cycle,file,params={}) {
   } catch(e) {
     record.error=e.name==='AbortError'?'Request timed out or aborted':String(e.message);
     unexpected++;
-    if(unexpected>=5 || /safety limit|digest mismatch|Mixed|Unpinned|pointer changed|Incorrect/.test(record.error)){
+    if(unexpected>=5 || /safety limit|digest mismatch|Mixed|Unpinned|pointer changed|Incorrect|Unexpected history source/.test(record.error)){
       stop=true;for(const c of active)c.abort();
     }
   } finally {
@@ -69,10 +71,12 @@ async function request(phase,user,cycle,file,params={}) {
 async function userJourney(phase,user){
   for(let cycle=0;cycle<phase.cycles&&!stop;cycle++){
     const t=performance.now();
+    const journey=config.journeys?.[(user+cycle*phase.users)%config.journeys.length] ||
+      {name:'career',files:['team_dashboard_2026.json','career_dashboard_2026.json']};
     try{
       await request(phase.name,user,cycle,'__release__');
-      await Promise.all(['team_dashboard_2026.json','career_dashboard_2026.json'].map(file=>request(phase.name,user,cycle,file)));
-      journeys.push({phase:phase.name,user,cycle,initial_ms:performance.now()-t,ok:true});
+      await Promise.all(journey.files.map(file=>request(phase.name,user,cycle,file)));
+      journeys.push({phase:phase.name,user,cycle,journey:journey.name,initial_ms:performance.now()-t,ok:true});
       await pause(1500);
       await request(phase.name,user,cycle,'league_trends.json',{league:user%2?'aflw':'afl'});
       for(let i=0;i<2;i++){
@@ -80,7 +84,7 @@ async function userJourney(phase,user){
         await request(phase.name,user,cycle,'second_tier_ratings_payload.json',{playerId:config.player_ids[(user*2+i+cycle*phase.users*2)%config.player_ids.length]});
       }
       await pause(1500);
-    }catch(e){journeys.push({phase:phase.name,user,cycle,ok:false,error:e.message});return;}
+    }catch(e){journeys.push({phase:phase.name,user,cycle,journey:journey.name,ok:false,error:e.message});return;}
   }
   if(phase.seconds){
     const end=performance.now()+phase.seconds*1000;let browse=0;
@@ -111,6 +115,8 @@ function save(){
     const result={...phase,requests:rs.length,unique_players:new Set(rs.filter(r=>r.playerId).map(r=>r.playerId)).size,
       errors,error_rate:rs.length?errors/rs.length:1,initial,interaction,
       bulk:stats(rs.filter(r=>r.ok&&!r.playerId&&r.file!=='__release__').map(r=>r.elapsed_ms)),
+      initial_by_journey:Object.fromEntries([...new Set(js.map(j=>j.journey))].map(name=>
+        [name,stats(js.filter(j=>j.journey===name).map(j=>j.initial_ms))])),
       cache_hits:rs.filter(r=>r.cache==='HIT').length,cache_misses:rs.filter(r=>r.cache==='MISS').length,
       shared_loads:rs.filter(r=>r.cache==='COALESCED').length};
     result.pass=js.length===phase.users*phase.cycles && result.error_rate<.01 && initial.p95_ms<=phase.initial_p95_ms && interaction.p95_ms<=phase.interaction_p95_ms && !stop;
