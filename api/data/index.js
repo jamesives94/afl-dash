@@ -88,6 +88,10 @@ module.exports = async function (context, req) {
     }
 
     const playerId = String(req.query.playerId || "").trim();
+    const encoding = req.query.encoding;
+    if(encoding!==undefined&&!['gzip','identity'].includes(encoding)){
+      context.res={status:400,body:'Invalid data encoding'};return;
+    }
     if (playerId && (file !== "second_tier_ratings_payload.json" || !/^[A-Za-z0-9_-]{1,80}$/.test(playerId))) {
       context.res = { status: 400, body: "Invalid player history request" };
       return;
@@ -114,7 +118,10 @@ module.exports = async function (context, req) {
     // Combined league fallbacks still need filtering; all normal split payloads
     // can be passed through byte-for-byte without parsing or serializing JSON.
     const needsLeagueFilter=resolvedBlob.blobName.endsWith('/league_trends.json')&&(league==='afl'||league==='aflw');
-    if(!playerId&&file.endsWith('.json')&&!needsLeagueFilter&&acceptsGzip(req.headers['accept-encoding'])){
+    // SWA terminates HTTP compression negotiation before the function. Browser
+    // loaders explicitly request this representation through the preserved query.
+    const wantsGzip=encoding==='gzip'||(encoding===undefined&&acceptsGzip(req.headers['accept-encoding']));
+    if(!playerId&&file.endsWith('.json')&&!needsLeagueFilter&&wantsGzip){
       resolvedBlob=await resolveCompressed(containerClient,containerName,release.prefix,resolvedBlob)||resolvedBlob;
     }
     const blobClient = resolvedBlob.blobClient;

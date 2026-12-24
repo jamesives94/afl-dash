@@ -165,12 +165,12 @@ test('precompressed JSON returns exact gzip bytes, respects negotiation and shar
     source_sha256:createHash('sha256').update(raw).digest('hex')}}};
   const h=handler({[prefix+file]:raw,[prefix+file+'.gz']:zipped,[prefix+'dashboard_compression_manifest.json']:manifest});
   await Promise.all(Array.from({length:25},async()=>{
-    const context={};await h.run(context,{headers:{'x-data-key':'test-key','accept-encoding':'gzip, br'},query:{file,release}});
+    const context={};await h.run(context,{headers:{'x-data-key':'test-key'},query:{file,release,encoding:'gzip'}});
     assert.equal(context.res.status,200);assert.equal(context.res.headers['content-encoding'],'gzip');
     assert.deepEqual(gunzipSync(context.res.body),raw);assert.deepEqual(context.res.body,zipped);
   }));
   assert.equal(h.downloaded.length,2,'Only the manifest and compressed representation are downloaded');
-  const plain={};await h.run(plain,{headers:{'x-data-key':'test-key','accept-encoding':'gzip;q=0, identity'},query:{file,release}});
+  const plain={};await h.run(plain,{headers:{'x-data-key':'test-key','accept-encoding':'gzip'},query:{file,release,encoding:'identity'}});
   assert.equal(plain.res.status,200);assert.equal(plain.res.headers['content-encoding'],undefined);
   assert.equal(plain.res.body,raw.toString());assert.match(plain.res.headers.vary,/accept-encoding/);
 });

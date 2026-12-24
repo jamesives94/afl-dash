@@ -20,6 +20,9 @@ export async function dataApiUrl(
   }
   const release = await selectedRelease;
   const search = new URLSearchParams({ ...params, file });
+  // The SWA proxy handles Accept-Encoding itself; keep the requested response
+  // representation explicit so Functions can return the verified gzip buffer.
+  search.set("encoding", "gzip");
   search.delete("release");
   if (release) search.set("release", release);
   return `/api/data?${search.toString()}`;

@@ -31,7 +31,8 @@ async function request(phase,user,cycle,file,params={}) {
   const timer = setTimeout(()=>controller.abort(),60000), t=performance.now();
   const record={phase,user,cycle,file,...params,ok:false};
   try {
-    const q = new URLSearchParams({file,...(file==='__release__'?{}:{release:config.release}),...params});
+    const q = new URLSearchParams({file,...(file==='__release__'?{}:{release:config.release}),
+      ...(config.bulk_compression&&file!=='__release__'?{encoding:'gzip'}:{}),...params});
     const r = await fetch(config.base_url+'/api/data?'+q,{headers:{'x-data-key':key},signal:controller.signal});
     record.status=r.status;record.headers_ms=performance.now()-t;record.cache=r.headers.get('x-data-cache');
     record.source_file=r.headers.get('x-data-source-file');

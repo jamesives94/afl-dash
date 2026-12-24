@@ -9,7 +9,7 @@ const base = process.env.STAGING_BASE_URL, key = process.env.DATA_API_KEY;
 assert.ok(base && key && bundle && reportPath && /^[a-f0-9]{64}$/.test(release));
 const checks = [];
 async function request(file, params = {}, credential = key) {
-  const response = await fetch(`${base}/api/data?${new URLSearchParams({file,...params})}`, {
+  const response = await fetch(`${base}/api/data?${new URLSearchParams({file,encoding:'gzip',...params})}`, {
     headers: credential ? {'x-data-key':credential} : {}, signal: AbortSignal.timeout(120000),
   });
   const body = await response.text();

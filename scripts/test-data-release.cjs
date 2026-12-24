@@ -23,5 +23,9 @@ test("concurrent loaders share one release and cannot switch during a refresh", 
   active = "b".repeat(64);
   urls.push(await exports.dataApiUrl("league_trends.json", {}, { league: "afl", release: active }));
   assert.equal(count, 1);
-  for (const url of urls) assert.equal(new URL(url, "https://example.test").searchParams.get("release"), "a".repeat(64));
+  for (const url of urls) {
+    const params=new URL(url, "https://example.test").searchParams;
+    assert.equal(params.get("release"), "a".repeat(64));
+    assert.equal(params.get("encoding"), "gzip");
+  }
 });
