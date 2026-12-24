@@ -4,6 +4,17 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { Readable } = require('node:stream');
 const { releaseRequest } = require('./releases.js');
+const {createHash}=require('node:crypto');
+const {gzipSync}=require('node:zlib');
+
+function shardedFiles(release,playerId,games){
+  const {shardName}=require('./history');
+  const name=shardName(playerId),raw=gzipSync(JSON.stringify({gamesByPlayer:{[playerId]:games}}));
+  const entry={size:raw.length,sha256:createHash('sha256').update(raw).digest('hex')};
+  const manifest={version:1,shards:64,encoding:'gzip',source:{file:'second_tier_ratings_payload.json',sha256:'0'.repeat(64)},
+    files:Object.fromEntries(Array.from({length:64},(_,i)=>[`player_history_${String(i).padStart(2,'0')}.json.gz`,entry]))};
+  return {[`releases/${release}/player_history_manifest.json`]:manifest,[`releases/${release}/${name}`]:raw};
+}
 
 function handler(files) {
   const requested = [];
@@ -15,10 +26,17 @@ function handler(files) {
         if (!(name in files)) throw { statusCode: 404 };
         return { etag: name, lastModified: new Date('2026-12-23T00:00:00Z') };
       },
-      async download() { downloaded.push(name);return { readableStreamBody: Readable.from([JSON.stringify(files[name])]) }; },
+      async download() {
+        if (!(name in files)) throw { statusCode: 404 };
+        downloaded.push(name);
+        return { readableStreamBody: Readable.from([Buffer.isBuffer(files[name])?files[name]:JSON.stringify(files[name])]) };
+      },
     };
   } };
   const module = { exports: {} };
+  // A separate function worker has separate module caches.
+  delete require.cache[require.resolve('./history')];
+  const history=require('./history');
   vm.runInNewContext(fs.readFileSync('api/data/index.js','utf8'), {
     module, Buffer, Date, Map, global: {},
     process: { env: { DATA_API_KEY: 'test-key', AZURE_STORAGE_CONNECTION_STRING: 'test', DATA_RELEASES_ENABLED: 'true' } },
@@ -29,6 +47,7 @@ function handler(files) {
       if (name === 'papaparse') return {};
       if (name === './releases') return { releaseRequest };
       if (name === './cache') return require('./cache');
+      if (name === './history') return history;
       throw new Error(name);
     },
   });
@@ -62,7 +81,7 @@ test('pinned player-history requests preserve ID slicing and cache isolation', a
     assert.equal(body.games[0].rating,playerId==='one'?7:9);
     assert.equal(context.res.headers['x-data-release'],release);
   }
-  assert.ok(h.requested.every(value=>value===name));
+  assert.ok(h.requested.every(value=>value.startsWith(`releases/${release}/`)));
 });
 
 test('league fallback stays in the selected release and filters the combined JSON', async () => {
@@ -107,4 +126,30 @@ test('missing or incorrect API credentials cannot read a release', async () => {
     assert.equal(context.res.status,401);
   }
   assert.equal(h.requested.length,0);
+});
+
+test('compressed histories preserve exact slices without downloading the full source',async()=>{
+  const a='e'.repeat(64),b='f'.repeat(64),playerId='123';
+  const h=handler({...shardedFiles(a,playerId,[{rating:7.25,missing:null}]),...shardedFiles(b,playerId,[{rating:8}])});
+  for(const [release,rating] of [[a,7.25],[b,8],[a,7.25]]){
+    const context={};await h.run(context,{headers:{'x-data-key':'test-key'},query:{file:'second_tier_ratings_payload.json',release,playerId}});
+    assert.equal(context.res.status,200);assert.equal(JSON.parse(context.res.body).games[0].rating,rating);
+    assert.equal(context.res.headers['x-data-release'],release);
+    assert.match(context.res.headers['x-data-source-file'],/player_history_\d\d.json.gz$/);
+  }
+  assert.equal(h.downloaded.length,4,'One manifest and one shard per release');
+  assert.ok(h.requested.every(name=>!name.endsWith('second_tier_ratings_payload.json')));
+});
+
+test('missing or corrupt declared shard never falls back to a complete source',async()=>{
+  for(const corrupt of [false,true]){
+    const release=(corrupt?'3':'4').repeat(64),files=shardedFiles(release,'123',[1]);
+    const shard=Object.keys(files).find(name=>name.endsWith('.gz'));
+    if(corrupt)files[shard]=Buffer.from('bad gzip');else delete files[shard];
+    files[`releases/${release}/second_tier_ratings_payload.json`]={gamesByPlayer:{'123':['wrong fallback']}};
+    const h=handler(files),context={};
+    await h.run(context,{headers:{'x-data-key':'test-key'},query:{file:'second_tier_ratings_payload.json',release,playerId:'123'}});
+    assert.equal(context.res.status,corrupt?500:404);
+    assert.ok(h.requested.every(name=>!name.endsWith('second_tier_ratings_payload.json')));
+  }
 });

@@ -2,12 +2,13 @@ const { BlobServiceClient } = require("@azure/storage-blob");
 const Papa = require("papaparse");
 const { releaseRequest } = require("./releases");
 const { createDataCache } = require("./cache");
+const { resolveHistory, readHistory } = require("./history");
 
 const CURRENT_SEASON = 2026;
 const RECENT_SEASON_WINDOW = 3;
 const MIN_RECENT_SEASON = CURRENT_SEASON - (RECENT_SEASON_WINDOW - 1);
 const RESPONSE_CACHE_SECONDS = Number(process.env.DATA_RESPONSE_CACHE_SECONDS || 300);
-const MEMORY_CACHE_MAX_ITEMS = Number(process.env.DATA_MEMORY_CACHE_MAX_ITEMS || 24);
+const MEMORY_CACHE_MAX_ITEMS = Number(process.env.DATA_MEMORY_CACHE_MAX_ITEMS || 96);
 const MEMORY_CACHE_MAX_BYTES = Number(process.env.DATA_MEMORY_CACHE_MAX_BYTES || 384*1024*1024);
 
 const memoryCache = createDataCache({maxItems:MEMORY_CACHE_MAX_ITEMS,maxBytes:MEMORY_CACHE_MAX_BYTES});
@@ -107,7 +108,8 @@ module.exports = async function (context, req) {
       return;
     }
     const league = String(req.query.league || "").trim().toLowerCase();
-    const resolvedBlob = await resolveBlobClient(containerClient, file, league, release.prefix);
+    const resolvedBlob = (playerId && await resolveHistory(containerClient, containerName, release.prefix, playerId)) ||
+      await resolveBlobClient(containerClient, file, league, release.prefix);
     const blobClient = resolvedBlob.blobClient;
     const blobName = resolvedBlob.blobName;
     const props = resolvedBlob.props;
@@ -119,7 +121,8 @@ module.exports = async function (context, req) {
       props.lastModified ? props.lastModified.toISOString() : ""
     ].join("|");
     const loaded = await memoryCache.load(sourceCacheKey+(playerId?'|history-index':'|full'),async()=>{
-      const rawText=await streamToString((await blobClient.download()).readableStreamBody);
+      const rawText=resolvedBlob.historyEntry ? await readHistory(blobClient,resolvedBlob.historyEntry) :
+        await streamToString((await blobClient.download()).readableStreamBody);
       if(playerId){
         const payload=JSON.parse(rawText),index=new Map();let bytes=0;
         // Retain serialized slices once, not a full-source parse and a separate
