@@ -1,6 +1,7 @@
 import LastUpdatedFooter from "./LastUpdatedFooter";
 import { recordUploadDate } from "./lib/uploadDates";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { dataApiUrl } from "./lib/dataRelease";
 import {
   CartesianGrid,
   Line,
@@ -232,7 +233,7 @@ async function fetchJsonFile(file: string, required = true, playerId?: string) {
 
   const headers: Record<string, string> = {};
   if (DATA_API_KEY) headers["x-data-key"] = DATA_API_KEY;
-  const response = await fetch(`/api/data?file=${encodeURIComponent(file)}${playerId ? `&playerId=${encodeURIComponent(playerId)}` : ""}`, { headers, cache: "no-store" });
+  const response = await fetch(await dataApiUrl(file, headers, playerId ? { playerId } : {}), { headers, cache: "no-store" });
   if (!response.ok) {
     if (!required && (response.status === 400 || response.status === 404)) return null;
     const text = await response.text().catch(() => "");
@@ -866,12 +867,28 @@ function getChampionGame(game: GameRow, championGamesByKey: Map<string, Champion
   return championGamesByKey.get(championGameKey(game.playerId, game.matchId));
 }
 
+// Payloads are immutable within a pinned release. Index once rather than scanning
+// every Champion game for each player and each profile metric.
+const championGamesByPayload = new WeakMap<ChampionRatingsPayload, Map<string, Map<number, ChampionGameRow[]>>>();
+
 function championGamesForPlayer(championPayload: ChampionRatingsPayload | null, player: PlayerSummary, selectedSeason: string) {
   const season = resolveProfileSeason(player, selectedSeason);
-  if (season == null) return [];
-  return (championPayload?.games ?? []).filter((game) => {
-    return String(game.playerId) === String(player.playerId) && Number(game.season) === season;
-  });
+  if (!championPayload || season == null || Number.isNaN(season)) return [];
+  let byPlayer = championGamesByPayload.get(championPayload);
+  if (!byPlayer) {
+    byPlayer = new Map();
+    for (const game of championPayload.games ?? []) {
+      const id = String(game.playerId);
+      const bySeason = byPlayer.get(id) ?? new Map<number, ChampionGameRow[]>();
+      const gameSeason = Number(game.season);
+      const games = bySeason.get(gameSeason) ?? [];
+      games.push(game);
+      bySeason.set(gameSeason, games);
+      byPlayer.set(id, bySeason);
+    }
+    championGamesByPayload.set(championPayload, byPlayer);
+  }
+  return byPlayer.get(String(player.playerId))?.get(season) ?? [];
 }
 
 function seasonGamesForPlayer(payload: SecondTierPayload, player: PlayerSummary, selectedSeason: string) {
@@ -1132,19 +1149,39 @@ function academyClubForGames(games: GameRow[], fallbackClub: string | null | und
   return null;
 }
 
+// Cohort arrays are complete before scoring and are never mutated afterwards.
+// Weak keys release the prepared distribution when filters/payloads change.
+const sortedCohorts = new WeakMap<number[], number[]>();
+
+function sortedCohort(values: number[]) {
+  let valid = sortedCohorts.get(values);
+  if (!valid) {
+    valid = values.filter((item) => Number.isFinite(item)).sort((a, b) => a - b);
+    sortedCohorts.set(values, valid);
+  }
+  return valid;
+}
+
 function percentileFromCohort(value: number, values: number[]) {
-  const valid = values.filter((item) => Number.isFinite(item)).sort((a, b) => a - b);
+  const valid = sortedCohort(values);
   if (!valid.length) return null;
-  const belowOrEqual = valid.filter((item) => item <= value).length;
-  return Math.round((belowOrEqual / valid.length) * 100);
+  // Upper bound preserves the existing inclusive treatment of tied values.
+  let lower = 0;
+  let upper = valid.length;
+  while (lower < upper) {
+    const middle = (lower + upper) >>> 1;
+    if (valid[middle] <= value) lower = middle + 1;
+    else upper = middle;
+  }
+  return Math.round((lower / valid.length) * 100);
 }
 
 function scaledScoreFromCohort(value: number | null | undefined, values: number[]) {
   const number = toNumber(value);
-  const valid = values.filter((item) => Number.isFinite(item));
+  const valid = sortedCohort(values);
   if (number == null || !valid.length) return null;
-  const lower = Math.min(...valid);
-  const upper = Math.max(...valid);
+  const lower = valid[0];
+  const upper = valid[valid.length - 1];
   if (upper === lower) return 50;
   return ((number - lower) / (upper - lower)) * 100;
 }

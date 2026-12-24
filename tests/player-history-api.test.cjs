@@ -15,6 +15,7 @@ function server() {
     process: { env: { DATA_API_KEY: 'test-only', AZURE_STORAGE_CONNECTION_STRING: 'test-only' } },
     require(name) {
       if (name === 'papaparse') return {};
+      if (['./releases', './cache', './history', './compressed'].includes(name)) return require('../api/data/' + name.slice(2));
       assert.equal(name, '@azure/storage-blob');
       return { BlobServiceClient: { fromConnectionString: () => ({ getContainerClient: () => ({ getBlobClient: () => ({
         getProperties: async () => ({ etag: 'v1', lastModified: new Date('2026-09-08') }),
@@ -28,6 +29,7 @@ function server() {
     async request(playerId, key = 'test-only', file = 'second_tier_ratings_payload.json') {
       const context = {};
       await sandbox.module.exports(context, { headers: { 'x-data-key': key }, query: { file, playerId } });
+      if (playerId && context.res.status === 200 && typeof context.res.body === 'string') context.res.body = JSON.parse(context.res.body);
       return JSON.parse(JSON.stringify(context.res));
     },
   };
@@ -43,7 +45,9 @@ test('history returns all leagues for only the requested player; full and scoped
   assert.ok(JSON.parse(full.body).gamesByPlayer.other);
   const other = await api.request('other');
   assert.deepEqual(other.body.games.map(g => g.matchId), ['other']);
-  assert.equal(api.downloads(), 1);
+  // The full response and history index have separate representations; browsing
+  // another player reuses the history index without another source download.
+  assert.equal(api.downloads(), 2);
 });
 
 test('unknown players are empty; authorization and allowed-file validation still apply', async () => {

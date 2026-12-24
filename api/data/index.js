@@ -1,14 +1,19 @@
 const { BlobServiceClient } = require("@azure/storage-blob");
 const Papa = require("papaparse");
+const { releaseRequest } = require("./releases");
+const { createDataCache } = require("./cache");
+const { resolveHistory, readHistory } = require("./history");
+const { acceptsGzip, resolveCompressed, readCompressed } = require("./compressed");
 
 const CURRENT_SEASON = 2026;
 const RECENT_SEASON_WINDOW = 3;
 const MIN_RECENT_SEASON = CURRENT_SEASON - (RECENT_SEASON_WINDOW - 1);
 const RESPONSE_CACHE_SECONDS = Number(process.env.DATA_RESPONSE_CACHE_SECONDS || 300);
-const MEMORY_CACHE_MAX_ITEMS = Number(process.env.DATA_MEMORY_CACHE_MAX_ITEMS || 24);
+const MEMORY_CACHE_MAX_ITEMS = Number(process.env.DATA_MEMORY_CACHE_MAX_ITEMS || 96);
+const MEMORY_CACHE_MAX_BYTES = Number(process.env.DATA_MEMORY_CACHE_MAX_BYTES || 384*1024*1024);
 
-const memoryCache = global.__DATA_API_MEMORY_CACHE__ || new Map();
-global.__DATA_API_MEMORY_CACHE__ = memoryCache;
+const memoryCache = createDataCache({maxItems:MEMORY_CACHE_MAX_ITEMS,maxBytes:MEMORY_CACHE_MAX_BYTES});
+let storageConnection, storageClient;
 
 const ALLOWED_FILES = new Set([
   "roster_players.csv",
@@ -77,12 +82,16 @@ module.exports = async function (context, req) {
     }
 
     const file = (req.query.file || "").trim();
-    if (!ALLOWED_FILES.has(file)) {
+    if (!ALLOWED_FILES.has(file) && file !== "__release__") {
       context.res = { status: 400, body: "Invalid file" };
       return;
     }
 
     const playerId = String(req.query.playerId || "").trim();
+    const encoding = req.query.encoding;
+    if(encoding!==undefined&&!['gzip','identity'].includes(encoding)){
+      context.res={status:400,body:'Invalid data encoding'};return;
+    }
     if (playerId && (file !== "second_tier_ratings_payload.json" || !/^[A-Za-z0-9_-]{1,80}$/.test(playerId))) {
       context.res = { status: 400, body: "Invalid player history request" };
       return;
@@ -96,68 +105,79 @@ module.exports = async function (context, req) {
       return;
     }
 
-    const blobServiceClient = BlobServiceClient.fromConnectionString(conn);
-    const containerClient = blobServiceClient.getContainerClient(containerName);
+    if(storageConnection!==conn){storageClient=BlobServiceClient.fromConnectionString(conn);storageConnection=conn;}
+    const containerClient = storageClient.getContainerClient(containerName);
+    const release = await releaseRequest(containerClient, req.query, process.env.DATA_RELEASES_ENABLED === "true");
+    if (release.response) {
+      context.res = { ...release.response, headers: { "content-type": "application/json", "cache-control": "no-store" } };
+      return;
+    }
     const league = String(req.query.league || "").trim().toLowerCase();
-    const resolvedBlob = await resolveBlobClient(containerClient, file, league);
+    let resolvedBlob = (playerId && await resolveHistory(containerClient, containerName, release.prefix, playerId)) ||
+      await resolveBlobClient(containerClient, file, league, release.prefix);
+    // Combined league fallbacks still need filtering; all normal split payloads
+    // can be passed through byte-for-byte without parsing or serializing JSON.
+    const needsLeagueFilter=resolvedBlob.blobName.endsWith('/league_trends.json')&&(league==='afl'||league==='aflw');
+    // SWA terminates HTTP compression negotiation before the function. Browser
+    // loaders explicitly request this representation through the preserved query.
+    const wantsGzip=encoding==='gzip'||(encoding===undefined&&acceptsGzip(req.headers['accept-encoding']));
+    if(!playerId&&file.endsWith('.json')&&!needsLeagueFilter&&wantsGzip){
+      resolvedBlob=await resolveCompressed(containerClient,containerName,release.prefix,resolvedBlob)||resolvedBlob;
+    }
     const blobClient = resolvedBlob.blobClient;
     const blobName = resolvedBlob.blobName;
     const props = resolvedBlob.props;
     const sourceCacheKey = [
+      containerName,
       blobName,
       league,
       props.etag || "",
       props.lastModified ? props.lastModified.toISOString() : ""
     ].join("|");
-    const cacheKey = playerId ? `${sourceCacheKey}|player:${playerId}` : sourceCacheKey;
-    const cached = memoryCache.get(cacheKey);
-    if (cached) {
-      cached.hits += 1;
-      cached.lastAccessed = Date.now();
-      context.res = buildJsonResponse(cached.body, props, "HIT", blobName);
-      return;
-    }
-
-    // Reuse the complete source across player-history requests, without sending it to the browser.
-    const sourceCached = memoryCache.get(sourceCacheKey);
-    const rawText = sourceCached?.body ?? await streamToString((await blobClient.download()).readableStreamBody);
-    let body;
-
-    if (file.endsWith(".json")) {
-      body = filterJsonPayload(blobName, rawText, { league });
-      if (playerId) {
-        if (!sourceCached) setMemoryCache(sourceCacheKey, body);
-        const payload = typeof body === "string" ? JSON.parse(body) : body;
-        body = { playerId, games: payload.gamesByPlayer?.[playerId] ?? [] };
+    const loaded = await memoryCache.load(sourceCacheKey+(playerId?'|history-index':resolvedBlob.compressedEntry?'|gzip':'|full'),async()=>{
+      if(resolvedBlob.compressedEntry){
+        const body=await readCompressed(blobClient,resolvedBlob.compressedEntry);
+        return {value:body,bytes:body.length};
       }
-      setMemoryCache(cacheKey, body);
-      context.res = buildJsonResponse(body, props, "MISS", blobName);
-      return;
-    }
-
-    const parsed = Papa.parse(rawText, {
-      header: true,
-      dynamicTyping: true,
-      skipEmptyLines: true
+      const rawText=resolvedBlob.historyEntry ? await readHistory(blobClient,resolvedBlob.historyEntry) :
+        await streamToString((await blobClient.download()).readableStreamBody);
+      if(playerId){
+        const payload=JSON.parse(rawText),index=new Map();let bytes=0;
+        // Retain serialized slices once, not a full-source parse and a separate
+        // cache entry for every player on every request. Discard unrelated data.
+        for(const [id,games] of Object.entries(payload.gamesByPlayer||{})){
+          const body=JSON.stringify({playerId:id,games});index.set(id,body);
+          bytes+=2*Buffer.byteLength(body,'utf8')+128;
+        }
+        return {value:index,bytes};
+      }
+      let body;
+      if(file.endsWith('.json'))body=filterJsonPayload(blobName.split('/').pop(),rawText,{league});
+      else{
+        const parsed=Papa.parse(rawText,{header:true,dynamicTyping:true,skipEmptyLines:true});
+        if(parsed.errors?.length)throw new Error('CSV parse error');
+        body=filterRecentRows(file,parsed.data);
+      }
+      // Serializing once also avoids repeated object-to-JSON work in the worker.
+      if(typeof body!=='string')body=JSON.stringify(body);
+      return {value:body,bytes:2*Buffer.byteLength(body,'utf8')};
     });
-
-    if (parsed.errors && parsed.errors.length) {
-      context.res = { status: 500, body: { message: "CSV parse error", errors: parsed.errors } };
-      return;
-    }
-
-    body = filterRecentRows(file, parsed.data);
-    setMemoryCache(cacheKey, body);
-
-    context.res = buildJsonResponse(body, props, "MISS", blobName);
+    const body=playerId ? loaded.value.get(playerId)||JSON.stringify({playerId,games:[]}) : loaded.value;
+    context.res = buildJsonResponse(body,props,loaded.cache,blobName,Boolean(resolvedBlob.compressedEntry));
   } catch (err) {
-    context.res = { status: 500, body: String(err?.stack || err) };
+    context.log?.error?.('Dashboard data load failed', {name:err?.name,code:err?.code,status:err?.statusCode||err?.status_code});
+    const missing = err?.statusCode === 404 || err?.status_code === 404;
+    context.res = {
+      status: missing ? 404 : 500,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+      body: { message: missing ? "Requested data is missing from the selected release" : "Unable to load dashboard data" },
+    };
   }
 };
 
-async function resolveBlobClient(containerClient, file, league) {
+async function resolveBlobClient(containerClient, file, league, prefix = "") {
   if (file === "league_trends.json" && (league === "afl" || league === "aflw")) {
-    const splitName = `league_trends_${league}.json`;
+    const splitName = `${prefix}league_trends_${league}.json`;
     const splitClient = containerClient.getBlobClient(splitName);
     try {
       const splitProps = await splitClient.getProperties();
@@ -167,44 +187,29 @@ async function resolveBlobClient(containerClient, file, league) {
     }
   }
 
-  const blobClient = containerClient.getBlobClient(file);
+  const blobClient = containerClient.getBlobClient(`${prefix}${file}`);
   const props = await blobClient.getProperties();
-  return { blobClient, blobName: file, props };
+  return { blobClient, blobName: `${prefix}${file}`, props };
 }
 
-function buildJsonResponse(body, props, cacheStatus, sourceFile) {
+function buildJsonResponse(body, props, cacheStatus, sourceFile, compressed=false) {
   const lastModified = props.lastModified ? props.lastModified.toUTCString() : undefined;
   return {
     status: 200,
     headers: {
       "content-type": "application/json",
       "cache-control": `private, max-age=${RESPONSE_CACHE_SECONDS}`,
-      "vary": "x-data-key",
+      "vary": "x-data-key, accept-encoding",
+      ...(compressed ? {"content-encoding":"gzip"} : {}),
       "etag": props.etag || "",
       "last-modified": lastModified || "",
       "x-file-last-modified": lastModified || "",
       "x-data-cache": cacheStatus,
-      "x-data-source-file": sourceFile
+      "x-data-source-file": sourceFile,
+      "x-data-release": sourceFile.startsWith("releases/") ? sourceFile.split("/")[1] : "legacy"
     },
     body
   };
-}
-
-function setMemoryCache(cacheKey, body) {
-  memoryCache.set(cacheKey, {
-    body,
-    hits: 0,
-    createdAt: Date.now(),
-    lastAccessed: Date.now()
-  });
-
-  if (memoryCache.size <= MEMORY_CACHE_MAX_ITEMS) return;
-
-  const entries = Array.from(memoryCache.entries()).sort((a, b) => a[1].lastAccessed - b[1].lastAccessed);
-  while (entries.length && memoryCache.size > MEMORY_CACHE_MAX_ITEMS) {
-    const [oldestKey] = entries.shift();
-    memoryCache.delete(oldestKey);
-  }
 }
 
 function filterJsonPayload(file, rawText, options) {

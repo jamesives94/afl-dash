@@ -1,6 +1,8 @@
+import { careerRatingView, careerOptimisticHorizon, careerNextSeasonOutcomes } from "./lib/careerUncertainty";
 import LastUpdatedFooter from "./LastUpdatedFooter";
 import { recordUploadDate } from "./lib/uploadDates";
 // src/App.tsx
+import { dataApiUrl } from "./lib/dataRelease";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import LeagueTrendsDashboard from "./LeagueTrendsDashboard";
 import DraftProspectProfileDashboard from "./DraftProspectProfileDashboard";
@@ -377,6 +379,10 @@ type CareerProjectionRow = {
   lower: number | null;
   upper: number | null;
   salary: number | null;
+  BandStatus?: string;
+  BandBasis?: string;
+  NominalCoverage?: number | null;
+  SalaryModelStatus?: string;
   Optimistic?: number | null;
   Pessimistic?: number | null;
   salary_opt?: number | null;
@@ -784,6 +790,10 @@ function mapCareerProjectionRow(r: Record<string, any>, fallbackLeague: LeagueCo
     Horizon: horizonN,
     Season: seasonN,
     estimate: toNumberOrNull(r["estimate"]),
+    BandStatus: toTrimmedString(r["BandStatus"]),
+    BandBasis: toTrimmedString(r["BandBasis"]),
+    NominalCoverage: toNumberOrNull(r["NominalCoverage"]),
+    SalaryModelStatus: toTrimmedString(r["SalaryModelStatus"]),
     lower: toNumberOrNull(r["lower"]),
     upper: toNumberOrNull(r["upper"]),
     salary: toNumberOrNull(r["salary"]),
@@ -1012,9 +1022,9 @@ async function fetchDashboardPayload(file: string): Promise<DashboardPayload | n
   try {
     if (USE_LOCAL_DATA) return null;
 
-    const url = `/api/data?file=${encodeURIComponent(file)}`;
     const headers: Record<string, string> = {};
     if (DATA_API_KEY) headers["x-data-key"] = DATA_API_KEY;
+    const url = await dataApiUrl(file, headers);
 
     const res = await fetch(url, { headers });
     if (!res.ok) return null;
@@ -1148,10 +1158,9 @@ async function fetchApiRows(file: string): Promise<{ rows: Record<string, any>[]
     return { rows, lastUpdatedLabel, lastUpdatedValue };
   }
 
-  const url = `/api/data?file=${encodeURIComponent(file)}`;
-
   const headers: Record<string, string> = {};
   if (DATA_API_KEY) headers["x-data-key"] = DATA_API_KEY;
+  const url = await dataApiUrl(file, headers);
 
   const res = await fetch(url, { headers });
 
@@ -1866,7 +1875,9 @@ function CareerProjectionDashboard({
     };
 
     const seasonsNeutral = pickFirstPositive(rows.map((r) => (r as any).Seasons));
-    const seasonsOpt = pickFirstPositive(rows.map((r) => (r as any).Season_90));
+    const projectionSourceSeason = rows.find((r) => r.Horizon != null && r.Horizon > 0)?.SourceSeason ?? null;
+    const seasonsOpt = careerOptimisticHorizon(
+      pickFirstPositive(rows.map((r) => (r as any).Season_90)), projectionSourceSeason, seasonsNeutral);
     const yearsToProject = outlook === "optimistic" ? seasonsOpt ?? seasonsNeutral : seasonsNeutral;
 
     const filteredRows = yearsToProject
@@ -1887,12 +1898,8 @@ function CareerProjectionDashboard({
         const n = typeof v === "number" ? v : Number(v);
         return Number.isFinite(n) ? n : null;
       };
-      const projEstimate =
-        outlook === "optimistic"
-          ? asNumOrNull((r as any).Optimistic ?? r.estimate)
-          : outlook === "pessimistic"
-          ? asNumOrNull((r as any).Pessimistic ?? r.estimate)
-          : asNumOrNull(r.estimate);
+      const ratingView = careerRatingView(r, outlook, String(r.league).toLowerCase() === "aflw");
+      const projEstimate = ratingView.estimate;
 
       const projSalary =
         outlook === "optimistic"
@@ -1900,20 +1907,24 @@ function CareerProjectionDashboard({
           : outlook === "pessimistic"
           ? asNumOrNull((r as any).salary_pes ?? r.salary)
           : asNumOrNull(r.salary);
-      const optimisticEstimate = asNumOrNull((r as any).Optimistic ?? r.estimate);
-      const pessimisticEstimate = asNumOrNull((r as any).Pessimistic ?? r.estimate);
+      const optimisticEstimate = ratingView.optimistic;
+      const pessimisticEstimate = ratingView.pessimistic;
       const optimisticSalary = asNumOrNull((r as any).salary_opt ?? r.salary);
       const pessimisticSalary = asNumOrNull((r as any).salary_pes ?? r.salary);
 
-      const lower = r.lower;
-      const upper = r.upper;
+      const lower = ratingView.lower;
+      const upper = ratingView.upper;
 
       return {
         season: r.Season,
+        isActual,
         actual: isActual ? r.estimate : null,
         estimate: isActual ? null : projEstimate,
         optimistic: isActual ? null : optimisticEstimate,
         pessimistic: isActual ? null : pessimisticEstimate,
+        bandStatus: isActual ? null : ratingView.status,
+        nominalCoverage: ratingView.nominalCoverage,
+        salaryModelStatus: r.SalaryModelStatus,
         lower0: lower,
         band: lower != null && upper != null ? Math.max(0, upper - lower) : null,
         salary: isActual ? r.salary : projSalary,
@@ -1921,6 +1932,7 @@ function CareerProjectionDashboard({
         salary_pessimistic: isActual ? null : pessimisticSalary,
         AA: r.AA,
         Games: r.Games,
+        league: r.league,
         Seasons: r.Seasons,
         Season_90: (r as any).Season_90 ?? null,
         position: toTrimmedString(r.SourcePosition),
@@ -1980,6 +1992,9 @@ function CareerProjectionDashboard({
         estimate_rating: d.estimate,
         optimistic_rating: d.optimistic,
         pessimistic_rating: d.pessimistic,
+        bandStatus: d.bandStatus,
+        nominalCoverage: d.nominalCoverage,
+        salaryModelStatus: d.salaryModelStatus,
         lower0_rating: d.lower0,
         band_rating: d.band,
         salary_actual: d.actual != null ? d.salary : null,
@@ -2056,8 +2071,8 @@ function CareerProjectionDashboard({
     for (const r of careerProjections) {
       if (!seasonSet.has(r.Season)) continue;
       if (isActualType((r as any).Type)) continue;
-      const v = typeof r.estimate === "number" ? r.estimate : Number(String(r.estimate ?? "").trim());
-      if (Number.isFinite(v)) values.push(v);
+      const v = r.estimate;
+      if (typeof v === "number" && Number.isFinite(v)) values.push(v);
     }
 
     if (!values.length) return { leagueAvg: null as number | null, top10Avg: null as number | null };
@@ -2228,6 +2243,7 @@ return [minFinal, maxFinal];
   }, [comparablePlayers, playerId, seasonFixed, showComparablePlayers]);
 
   const outcomeProbs = useMemo(() => {
+    if (selectedLeague === "AFL") return careerNextSeasonOutcomes(primaryTraj);
     const clamp01 = (x: any): number | null => {
       if (x == null) return null;
       const n = typeof x === "number" ? x : Number(String(x).trim());
@@ -2290,7 +2306,7 @@ return [minFinal, maxFinal];
       // Games probability is intentionally sourced from career_projections only.
       Games: pickProbFromTrajectory("Games"),
     };
-  }, [player, primaryTraj, pickProjectionRowForSeason, targetProjectionSeason, seasonFixed]);
+  }, [player, primaryTraj, pickProjectionRowForSeason, targetProjectionSeason, seasonFixed, selectedLeague]);
 
   const rankInfo = useMemo(() => {
     const snapSeason = lastActual?.season ?? null;
@@ -2659,6 +2675,8 @@ return [minFinal, maxFinal];
 
   const compareOutcomeProbs = useMemo(() => {
     if (!comparePlayer) return { AA: null as number | null, Games: null as number | null };
+    if (selectedLeague === "AFL") return careerNextSeasonOutcomes(compareTraj);
+    if (compareTraj.some((r: any) => r.league === "AFL")) return { AA: null, Games: null };
 
     const clamp01 = (x: any): number | null => {
       if (x == null) return null;
@@ -2713,7 +2731,7 @@ return [minFinal, maxFinal];
       // Games probability is intentionally sourced from career_projections only.
       Games: pickProbFromTrajectory("Games"),
     };
-  }, [comparePlayer, compareTraj, pickProjectionRowForSeason, compareTargetProjectionSeason, compareSeasonFixed]);
+  }, [comparePlayer, compareTraj, pickProjectionRowForSeason, compareTargetProjectionSeason, compareSeasonFixed, selectedLeague]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -3171,7 +3189,7 @@ return [minFinal, maxFinal];
 
             <div style={{ height: 1, background: "rgba(0,0,0,0.08)", marginTop: 4 }} />
 
-            <div style={{ fontSize: 12, fontWeight: 950, color: "#111", marginTop: 2 }}>Career Outcomes</div>
+            <div style={{ fontSize: 12, fontWeight: 950, color: "#111", marginTop: 2 }}>{selectedLeague === "AFL" ? "Next-season probabilities" : "Career Outcomes"}</div>
 
             {/* AA probability */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 60px 1.3fr", gap: 10, alignItems: "center" }}>
@@ -3184,9 +3202,9 @@ return [minFinal, maxFinal];
               </div>
             </div>
 
-            {/* 100 games probability */}
+            {/* AFL season appearance; the separate AFLW feed retains its milestone target. */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 60px 1.3fr", gap: 10, alignItems: "center" }}>
-              <div style={{ fontSize: 12, color: "rgba(0,0,0,0.55)", fontWeight: 800 }}>100+ Games</div>
+              <div style={{ fontSize: 12, color: "rgba(0,0,0,0.55)", fontWeight: 800 }}>{selectedLeague === "AFL" ? "Appearance" : "100+ Games"}</div>
               <div style={{ fontSize: 12, color: "#111", fontWeight: 950, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                 {fmtProbPct(outcomeProbs.Games)}
               </div>
@@ -3196,7 +3214,7 @@ return [minFinal, maxFinal];
             </div>
 
             <div style={{ marginTop: 8, fontSize: 11, color: "rgba(0,0,0,0.45)", fontStyle: "italic" }}>
-              *Outcomes probabilities are based on the most recent season form
+              {selectedLeague === "AFL" ? "Probabilities refer to next season. Appearance means at least one senior AFL game." : "*Outcomes probabilities are based on the most recent season form"}
             </div>
           </div>
         </Card>
@@ -3313,7 +3331,10 @@ return [minFinal, maxFinal];
                     if (!Number.isFinite(val)) return ["—", n];
                     return [val.toFixed(1), n];
                   }}
-                  labelFormatter={(l) => `Season ${l}`}
+                  labelFormatter={(l, items) => {
+                    const row = items?.[0]?.payload;
+                    return `Season ${l}${row?.bandStatus === "uncalibrated" ? " · Uncalibrated interval" : row?.bandStatus === "calibrated" ? " · Calibrated interval" : ""}`;
+                  }}
                 />
 
                 {ratingBenchmarks.leagueAvg != null ? (
@@ -3386,7 +3407,7 @@ return [minFinal, maxFinal];
                   strokeWidth={2}
                   dot={false}
                   activeDot={false}
-                  connectNulls
+                  connectNulls={false}
                   isAnimationActive={false}
                 >
                   <LabelList
@@ -3414,7 +3435,7 @@ return [minFinal, maxFinal];
                   strokeWidth={2}
                   dot={false}
                   activeDot={false}
-                  connectNulls
+                  connectNulls={false}
                   isAnimationActive={false}
                 >
                   <LabelList
@@ -3432,6 +3453,12 @@ return [minFinal, maxFinal];
                   />
                 </Line>
 
+
+                {chartTrajectory.filter((row: any) => row.bandStatus === "calibrated" && row.lower0 != null && row.band != null).map((row: any) => (
+                  <ReferenceLine key={`interval-${row.season}`} segment={[
+                    { x: row.season, y: row.lower0 }, { x: row.season, y: row.lower0 + row.band }
+                  ]} stroke={teamColor} strokeOpacity={0.45} strokeWidth={4} />
+                ))}
 
                 <Line
                   type="monotone"
@@ -3480,8 +3507,13 @@ return [minFinal, maxFinal];
             <div style={{ marginTop: 8, fontSize: 12, color: "rgba(0,0,0,0.55)" }}>
               {projectionMetric === "salary"
                 ? "Salary mode keeps the rating trajectory and swaps the projected labels/tooltips to salary values. Compare series is dashed."
-                : "Shaded band = lower/upper confidence interval (when available). Dashed lines = league avg + top 10% avg rating. Compare series is dashed."}
-              <span style={{ color: "rgba(0,0,0,0.34)" }}> Optimistic and pessimistic trend lines are always shown as softer overlays.</span>
+                : "Rating forecasts are conditional on appearing. Supported intervals show the calibrated range; other years retain the point forecast and are labelled uncalibrated."}
+              {primaryTraj.some((row: any) => row.bandStatus === "uncalibrated") && (
+                <span role="status"> Uncalibrated: no supported uncertainty band for one or more forecast years. Scenario selections retain the point where no band is available.</span>
+              )}
+              {projectionMetric === "salary" && primaryTraj.some((row: any) => row.salaryModelStatus === "availability_adjustment_deferred") && (
+                <span role="status"> Salary valuation awaits the availability adjustment.</span>
+              )}
             </div>
         </Card>
       </div>
@@ -3578,7 +3610,7 @@ return [minFinal, maxFinal];
                   </div>
 
                   <div style={{ marginTop: 10 }}>
-                    <div style={{ fontSize: 11, fontWeight: 900, color: "rgba(0,0,0,0.55)", marginBottom: 6 }}>Career outcomes</div>
+                    <div style={{ fontSize: 11, fontWeight: 900, color: "rgba(0,0,0,0.55)", marginBottom: 6 }}>{selectedLeague === "AFL" ? "Next-season probabilities" : "Career outcomes"}</div>
                     <table className="miniTable">
                       <thead>
                         <tr>
@@ -3591,7 +3623,7 @@ return [minFinal, maxFinal];
                       <tbody>
                         {[
                           { m: "All Australian", a: outcomeProbs.AA, b: compareOutcomeProbs.AA },
-                          { m: "100+ Games", a: outcomeProbs.Games, b: compareOutcomeProbs.Games },
+                          { m: selectedLeague === "AFL" ? "Appearance" : "100+ Games", a: outcomeProbs.Games, b: compareOutcomeProbs.Games },
                         ].map((r) => {
                           const a = r.a == null ? null : r.a * 100;
                           const b = r.b == null ? null : r.b * 100;
