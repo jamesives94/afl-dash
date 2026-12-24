@@ -7,6 +7,7 @@ const { releaseRequest } = require('./releases.js');
 
 function handler(files) {
   const requested = [];
+  const downloaded = [];
   const container = { getBlobClient(name) {
     requested.push(name);
     return {
@@ -14,7 +15,7 @@ function handler(files) {
         if (!(name in files)) throw { statusCode: 404 };
         return { etag: name, lastModified: new Date('2026-12-23T00:00:00Z') };
       },
-      async download() { return { readableStreamBody: Readable.from([JSON.stringify(files[name])]) }; },
+      async download() { downloaded.push(name);return { readableStreamBody: Readable.from([JSON.stringify(files[name])]) }; },
     };
   } };
   const module = { exports: {} };
@@ -27,11 +28,27 @@ function handler(files) {
       } };
       if (name === 'papaparse') return {};
       if (name === './releases') return { releaseRequest };
+      if (name === './cache') return require('./cache');
       throw new Error(name);
     },
   });
-  return { run: module.exports, requested };
+  return { run: module.exports, requested, downloaded };
 }
+
+test('simultaneous requests share one storage read and preserve different player slices',async()=>{
+  const release='d'.repeat(64),name=`releases/${release}/second_tier_ratings_payload.json`;
+  const gamesByPlayer=Object.fromEntries(Array.from({length:30},(_,i)=>[String(i),[{rating:i}]]));
+  const h=handler({[name]:{gamesByPlayer}});
+  await Promise.all(Array.from({length:30},async(_,i)=>{
+    const context={};await h.run(context,{headers:{'x-data-key':'test-key'},query:{file:'second_tier_ratings_payload.json',release,playerId:String(i)}});
+    assert.equal(context.res.status,200);
+    const body=typeof context.res.body==='string'?JSON.parse(context.res.body):context.res.body;
+    assert.equal(body.playerId,String(i));assert.equal(body.games[0].rating,i);
+  }));
+  assert.equal(h.downloaded.length,1);
+  const context={};await h.run(context,{headers:{'x-data-key':'test-key'},query:{file:'second_tier_ratings_payload.json',release,playerId:'0'}});
+  assert.equal(h.downloaded.length,1,'Browsing many players must not evict the shared source');
+});
 
 test('pinned player-history requests preserve ID slicing and cache isolation', async () => {
   const release='a'.repeat(64), name=`releases/${release}/second_tier_ratings_payload.json`;
@@ -40,8 +57,9 @@ test('pinned player-history requests preserve ID slicing and cache isolation', a
     const context={};
     await h.run(context,{headers:{'x-data-key':'test-key'},query:{file:'second_tier_ratings_payload.json',release,playerId}});
     assert.equal(context.res.status,200);
-    assert.equal(context.res.body.playerId,playerId);
-    assert.equal(context.res.body.games[0].rating,playerId==='one'?7:9);
+    const body=JSON.parse(context.res.body);
+    assert.equal(body.playerId,playerId);
+    assert.equal(body.games[0].rating,playerId==='one'?7:9);
     assert.equal(context.res.headers['x-data-release'],release);
   }
   assert.ok(h.requested.every(value=>value===name));
@@ -52,9 +70,24 @@ test('league fallback stays in the selected release and filters the combined JSO
   const h=handler({[name]:{leagues:{afl:{value:1},aflw:{value:2}}}}), context={};
   await h.run(context,{headers:{'x-data-key':'test-key'},query:{file:'league_trends.json',release,league:'aflw'}});
   assert.equal(context.res.status,200);
-  assert.equal(context.res.body.value,2);
-  assert.equal(context.res.body.selectedLeague,'aflw');
+  const body=JSON.parse(context.res.body);
+  assert.equal(body.value,2);
+  assert.equal(body.selectedLeague,'aflw');
   assert.ok(h.requested.every(value=>value.startsWith(`releases/${release}/`)));
+});
+
+test('history indexes cannot replace the full payload or cross release boundaries',async()=>{
+  const a='1'.repeat(64),b='2'.repeat(64),file='second_tier_ratings_payload.json';
+  const h=handler({[`releases/${a}/${file}`]:{marker:'old',gamesByPlayer:{one:[1]}},
+    [`releases/${b}/${file}`]:{marker:'new',gamesByPlayer:{one:[2]}}});
+  for(const [release,playerId,expected] of [[a,'one',1],[b,'one',2],[a,'one',1]]){
+    const context={};await h.run(context,{headers:{'x-data-key':'test-key'},query:{file,release,playerId}});
+    assert.equal(JSON.parse(context.res.body).games[0],expected);
+  }
+  const full={};await h.run(full,{headers:{'x-data-key':'test-key'},query:{file,release:a}});
+  assert.equal(JSON.parse(full.res.body).marker,'old');
+  const absent={};await h.run(absent,{headers:{'x-data-key':'test-key'},query:{file,release:a,playerId:'__proto__'}});
+  assert.deepEqual(JSON.parse(absent.res.body),{playerId:'__proto__',games:[]});
 });
 
 test('a missing release file returns a clear error without root fallback or a stack trace', async () => {

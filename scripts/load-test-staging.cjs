@@ -46,7 +46,8 @@ async function request(phase,user,cycle,file,params={}) {
       if(bytes>6*1024**3)throw new Error('Six GiB decoded-data safety limit reached');
     }
     record.bytes=size;record.sha256=hash.digest('hex');
-    if(config.sha256[file] && record.sha256!==config.sha256[file])throw new Error('Payload digest mismatch');
+    const expected=params.playerId?config.player_sha256?.[params.playerId]:config.sha256[file+(params.league?':'+params.league:'')];
+    if(expected && record.sha256!==expected)throw new Error('Payload digest mismatch');
     if(small.length){
       const body=JSON.parse(Buffer.concat(small).toString());
       if(file==='__release__' && body.release!==config.release)throw new Error('Active pointer changed');
@@ -110,7 +111,8 @@ function save(){
     const result={...phase,requests:rs.length,unique_players:new Set(rs.filter(r=>r.playerId).map(r=>r.playerId)).size,
       errors,error_rate:rs.length?errors/rs.length:1,initial,interaction,
       bulk:stats(rs.filter(r=>r.ok&&!r.playerId&&r.file!=='__release__').map(r=>r.elapsed_ms)),
-      cache_hits:rs.filter(r=>r.cache==='HIT').length,cache_misses:rs.filter(r=>r.cache==='MISS').length};
+      cache_hits:rs.filter(r=>r.cache==='HIT').length,cache_misses:rs.filter(r=>r.cache==='MISS').length,
+      shared_loads:rs.filter(r=>r.cache==='COALESCED').length};
     result.pass=js.length===phase.users*phase.cycles && result.error_rate<.01 && initial.p95_ms<=phase.initial_p95_ms && interaction.p95_ms<=phase.interaction_p95_ms && !stop;
     results.push(result);save();console.log(JSON.stringify(result));
     if(stop)break;await pause(3000);

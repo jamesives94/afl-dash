@@ -1,15 +1,17 @@
 const { BlobServiceClient } = require("@azure/storage-blob");
 const Papa = require("papaparse");
 const { releaseRequest } = require("./releases");
+const { createDataCache } = require("./cache");
 
 const CURRENT_SEASON = 2026;
 const RECENT_SEASON_WINDOW = 3;
 const MIN_RECENT_SEASON = CURRENT_SEASON - (RECENT_SEASON_WINDOW - 1);
 const RESPONSE_CACHE_SECONDS = Number(process.env.DATA_RESPONSE_CACHE_SECONDS || 300);
 const MEMORY_CACHE_MAX_ITEMS = Number(process.env.DATA_MEMORY_CACHE_MAX_ITEMS || 24);
+const MEMORY_CACHE_MAX_BYTES = Number(process.env.DATA_MEMORY_CACHE_MAX_BYTES || 384*1024*1024);
 
-const memoryCache = global.__DATA_API_MEMORY_CACHE__ || new Map();
-global.__DATA_API_MEMORY_CACHE__ = memoryCache;
+const memoryCache = createDataCache({maxItems:MEMORY_CACHE_MAX_ITEMS,maxBytes:MEMORY_CACHE_MAX_BYTES});
+let storageConnection, storageClient;
 
 const ALLOWED_FILES = new Set([
   "roster_players.csv",
@@ -97,8 +99,8 @@ module.exports = async function (context, req) {
       return;
     }
 
-    const blobServiceClient = BlobServiceClient.fromConnectionString(conn);
-    const containerClient = blobServiceClient.getContainerClient(containerName);
+    if(storageConnection!==conn){storageClient=BlobServiceClient.fromConnectionString(conn);storageConnection=conn;}
+    const containerClient = storageClient.getContainerClient(containerName);
     const release = await releaseRequest(containerClient, req.query, process.env.DATA_RELEASES_ENABLED === "true");
     if (release.response) {
       context.res = { ...release.response, headers: { "content-type": "application/json", "cache-control": "no-store" } };
@@ -110,52 +112,37 @@ module.exports = async function (context, req) {
     const blobName = resolvedBlob.blobName;
     const props = resolvedBlob.props;
     const sourceCacheKey = [
+      containerName,
       blobName,
       league,
       props.etag || "",
       props.lastModified ? props.lastModified.toISOString() : ""
     ].join("|");
-    const cacheKey = playerId ? `${sourceCacheKey}|player:${playerId}` : sourceCacheKey;
-    const cached = memoryCache.get(cacheKey);
-    if (cached) {
-      cached.hits += 1;
-      cached.lastAccessed = Date.now();
-      context.res = buildJsonResponse(cached.body, props, "HIT", blobName);
-      return;
-    }
-
-    // Reuse the complete source across player-history requests, without sending it to the browser.
-    const sourceCached = memoryCache.get(sourceCacheKey);
-    const rawText = sourceCached?.body ?? await streamToString((await blobClient.download()).readableStreamBody);
-    let body;
-
-    if (file.endsWith(".json")) {
-      body = filterJsonPayload(blobName.split("/").pop(), rawText, { league });
-      if (playerId) {
-        if (!sourceCached) setMemoryCache(sourceCacheKey, body);
-        const payload = typeof body === "string" ? JSON.parse(body) : body;
-        body = { playerId, games: payload.gamesByPlayer?.[playerId] ?? [] };
+    const loaded = await memoryCache.load(sourceCacheKey+(playerId?'|history-index':'|full'),async()=>{
+      const rawText=await streamToString((await blobClient.download()).readableStreamBody);
+      if(playerId){
+        const payload=JSON.parse(rawText),index=new Map();let bytes=0;
+        // Retain serialized slices once, not a full-source parse and a separate
+        // cache entry for every player on every request. Discard unrelated data.
+        for(const [id,games] of Object.entries(payload.gamesByPlayer||{})){
+          const body=JSON.stringify({playerId:id,games});index.set(id,body);
+          bytes+=2*Buffer.byteLength(body,'utf8')+128;
+        }
+        return {value:index,bytes};
       }
-      setMemoryCache(cacheKey, body);
-      context.res = buildJsonResponse(body, props, "MISS", blobName);
-      return;
-    }
-
-    const parsed = Papa.parse(rawText, {
-      header: true,
-      dynamicTyping: true,
-      skipEmptyLines: true
+      let body;
+      if(file.endsWith('.json'))body=filterJsonPayload(blobName.split('/').pop(),rawText,{league});
+      else{
+        const parsed=Papa.parse(rawText,{header:true,dynamicTyping:true,skipEmptyLines:true});
+        if(parsed.errors?.length)throw new Error('CSV parse error');
+        body=filterRecentRows(file,parsed.data);
+      }
+      // Serializing once also avoids repeated object-to-JSON work in the worker.
+      if(typeof body!=='string')body=JSON.stringify(body);
+      return {value:body,bytes:2*Buffer.byteLength(body,'utf8')};
     });
-
-    if (parsed.errors && parsed.errors.length) {
-      context.res = { status: 500, body: { message: "CSV parse error", errors: parsed.errors } };
-      return;
-    }
-
-    body = filterRecentRows(file, parsed.data);
-    setMemoryCache(cacheKey, body);
-
-    context.res = buildJsonResponse(body, props, "MISS", blobName);
+    const body=playerId ? loaded.value.get(playerId)||JSON.stringify({playerId,games:[]}) : loaded.value;
+    context.res = buildJsonResponse(body,props,loaded.cache,blobName);
   } catch (err) {
     const missing = err?.statusCode === 404 || err?.status_code === 404;
     context.res = {
@@ -200,23 +187,6 @@ function buildJsonResponse(body, props, cacheStatus, sourceFile) {
     },
     body
   };
-}
-
-function setMemoryCache(cacheKey, body) {
-  memoryCache.set(cacheKey, {
-    body,
-    hits: 0,
-    createdAt: Date.now(),
-    lastAccessed: Date.now()
-  });
-
-  if (memoryCache.size <= MEMORY_CACHE_MAX_ITEMS) return;
-
-  const entries = Array.from(memoryCache.entries()).sort((a, b) => a[1].lastAccessed - b[1].lastAccessed);
-  while (entries.length && memoryCache.size > MEMORY_CACHE_MAX_ITEMS) {
-    const [oldestKey] = entries.shift();
-    memoryCache.delete(oldestKey);
-  }
 }
 
 function filterJsonPayload(file, rawText, options) {
